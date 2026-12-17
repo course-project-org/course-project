@@ -39,8 +39,8 @@ for _stream in (sys.stdout, sys.stderr):
 #                            现场配置区（按需修改）
 # ===========================================================================
 # 下面三个值必须先用 `python device_probe.py` 确认，不要照抄示例：
-CAMERA_INDEX: int | None = 2      # 摄像头索引，例：1；None = 未配置（启动时会列出可用设备）
-MIC_INDEX: int | None = 2         # 麦克风索引，例：2；None = 系统默认输入设备
+CAMERA_INDEX: int | None = 0      # 摄像头索引，例：1；None = 未配置（启动时会列出可用设备）
+MIC_INDEX: int | None = 1         # 麦克风索引，例：2；None = 系统默认输入设备
 SERIAL_PORT: str | None = "COM5"  # ESP32 串口，例："COM5"；None = 尝试自动识别 USB 串口
 
 BAUD_RATE = 115200                # 必须与 ESP32 固件一致
