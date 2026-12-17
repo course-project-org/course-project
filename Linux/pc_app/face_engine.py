@@ -222,7 +222,7 @@ class MediaPipeDetector(_BaseDetector):
             import mediapipe as mp
         except Exception as exc:
             raise FaceDetectorError(
-                "mediapipe 不可用（%s）。执行 `python -m pip install mediapipe==0.10.14`" % exc
+                "mediapipe 不可用（%s）。执行 `python -m pip install mediapipe==0.10.21`" % exc
             ) from exc
 
         try:
@@ -230,7 +230,7 @@ class MediaPipeDetector(_BaseDetector):
         except AttributeError as exc:
             raise FaceDetectorError(
                 "当前 mediapipe 版本没有 solutions.face_detection 接口，"
-                '请降级：python -m pip install "mediapipe==0.10.14"'
+                '请安装：python -m pip install "mediapipe==0.10.21"'
             ) from exc
 
         # model_selection: 0 = 近距人脸（2m 内，笔记本前置摄像头常用），1 = 远距（5m 内）
