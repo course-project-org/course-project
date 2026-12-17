@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 鏃ュ織涓庝复鏃舵枃浠?*.log
+*.tmp
+~$*
+
+# 绯荤粺鏂囦欢
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.idea/
+.vscode/
+*.swp
