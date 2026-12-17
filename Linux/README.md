@@ -58,7 +58,7 @@ python -m pip install -U pip
 python -m pip install -r requirements.txt
 ```
 
-`requirements.txt` 默认装 `mediapipe==0.10.14`（纯 wheel，Windows 上不需要编译器）。
+`requirements.txt` 默认装 `mediapipe==0.10.21`（纯 wheel，Windows 上不需要编译器）。
 
 ### 4.1 想用优先方案 face_recognition（依赖 dlib）
 
@@ -195,7 +195,7 @@ python main.py --no-window          # 无预览窗口（Ctrl+C 退出）
 | 说话没反应、`[语音] 听到:` 从不出现 | `MIC_INDEX` 指向了内置麦克风；`VOICE_ENERGY_THRESHOLD` 太高（设 `None` 自动）；环境噪声校准期间要安静 |
 | `识别服务不可用 (RequestError)` | Google 识别需要联网，检查热点网络/代理 |
 | `face_recognition 不可用` | 见 4.1，直接切 `FACE_BACKEND="mediapipe"` |
-| `mediapipe` 报 `solutions` 不存在 | 版本太新，`python -m pip install "mediapipe==0.10.14"` |
+| `mediapipe` 报 `solutions` 不存在 | 版本不匹配，`python -m pip install "mediapipe==0.10.21"` |
 | `打开串口 COMx 失败: Access is denied` | Arduino 串口监视器/其他程序占着串口，先关掉 |
 | 串口打开但一直 `未收到 PONG` | 固件没烧录；波特率不是 115200；选到了别的串口设备（蓝牙/虚拟串口） |
 | ESP32 收到指令无动作 | 板载 LED 不在 GPIO2 或为低电平点亮，改固件 `LED_PIN` / `LED_ACTIVE_LOW` |
