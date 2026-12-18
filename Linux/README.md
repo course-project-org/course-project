@@ -117,13 +117,28 @@ python device_probe.py --snapshot
 2. 开发板选 `ESP32S3 Dev Module`（本机实测芯片为 ESP32-S3，选 `ESP32 Dev Module` 会烧录失败），端口选上一步确认的 COM 口，上传；
 3. 打开串口监视器，波特率 **115200**，看到 `ESP32 serial controller ready` 即正常。
 
-板载 LED 引脚不是 GPIO2、或低电平点亮的板子，改固件顶部两个常量。
-**ESP32-S3 开发板注意**：多数 S3 板子的板载灯不在 GPIO2（常见是 GPIO48/38 的 WS2812 灯珠），按默认的 `LED_PIN = 2` 烧进去会出现「串口回 ACK 但灯不亮」；最省事的做法是外接一颗 LED 到 GPIO2 与 GND 之间（串 220Ω 电阻），或把 `LED_PIN` 改成你板上实际的 LED 引脚。
+固件同时驱动外接 LED（GPIO2 输出）和板载 WS2812 RGB 灯珠（ESP32-S3-N16R8 为 GPIO48，用 core 自带的 `neopixelWrite()`，`LED_ON` 时亮绿光），无需外接 LED 与电阻即可演示。
+引脚或配色不同时改固件顶部常量：
 
 ```cpp
-static const uint8_t LED_PIN = 2;
+static const uint8_t LED_PIN = 2;           // 外接 LED 引脚（可选）
 static const bool LED_ACTIVE_LOW = false;   // 低电平点亮改为 true
+static const bool RGB_LED_ENABLED = true;   // 板载 WS2812 开关
+static const uint8_t RGB_LED_PIN = 48;      // 板载 RGB 引脚（S3 常见 48/38）
+static const uint8_t RGB_ON_R = 0, RGB_ON_G = 64, RGB_ON_B = 0;  // 点亮颜色（绿）
 ```
+
+**ESP32-S3 原生 USB 口烧录**：如果板子通过原生 USB 口（设备管理器显示 `USB 串行设备`，VID:PID=303A:1001）连接，Arduino IDE 上传时 esptool 可能在 `Changing baud rate` 后掉线；把 Upload Speed 降到 115200，或用 `esptool --no-stub` 写入即可：
+
+```powershell
+esptool.exe --chip esp32s3 --port COM4 --baud 115200 --no-stub write_flash `
+  0x0 esp32_serial_controller.ino.bootloader.bin `
+  0x8000 esp32_serial_controller.ino.partitions.bin `
+  0xe000 boot_app0.bin `
+  0x10000 esp32_serial_controller.ino.bin
+```
+
+（后三个 bin 由 `arduino-cli compile --fqbn esp32:esp32:esp32s3:FlashSize=16M,PSRAM=opi,FlashMode=qio,UploadSpeed=115200,CDCOnBoot=cdc --output-dir <输出目录>` 生成；`boot_app0.bin` 在 `%LOCALAPPDATA%\Arduino15\packages\esp32\hardware\esp32\<版本>\tools\partitions\`。）
 
 ### 6.2 填写电脑端配置
 
@@ -193,12 +208,13 @@ python main.py --no-window          # 无预览窗口（Ctrl+C 退出）
 | `无法打开摄像头 N` | 索引填错，重跑 `device_probe.py`；关掉占用摄像头的程序 |
 | 麦克风列表里没有手机声音 | 没装 VB-CABLE 或没有把播放设备指到 `CABLE Input`；DroidCam 音频未勾选 |
 | 说话没反应、`[语音] 听到:` 从不出现 | `MIC_INDEX` 指向了内置麦克风；`VOICE_ENERGY_THRESHOLD` 太高（设 `None` 自动）；环境噪声校准期间要安静 |
-| `识别服务不可用 (RequestError)` | Google 识别需要联网，检查热点网络/代理 |
+| `识别服务不可用 (RequestError)` | Google 识别需要联网，检查热点网络/代理；更推荐离线方案：`pip install vosk`，下载 `vosk-model-small-cn-0.22` 解压到 `pc_app\models\vosk-model-small-cn-0.22`（目录内含 `conf\` 即生效，模型目录不入库），`VOICE_ENGINE="auto"` 会自动优先用 Vosk |
+| 说话识别出乱词 / 麦克风无声 | 麦克风要按设备原生采样率录音再重采样到 16kHz（`voice_worker.py` 已处理）；Intel 智音麦克风阵列用索引 1 |
 | `face_recognition 不可用` | 见 4.1，直接切 `FACE_BACKEND="mediapipe"` |
 | `mediapipe` 报 `solutions` 不存在 | 版本不匹配，`python -m pip install "mediapipe==0.10.21"` |
 | `打开串口 COMx 失败: Access is denied` | Arduino 串口监视器/其他程序占着串口，先关掉 |
 | 串口打开但一直 `未收到 PONG` | 固件没烧录；波特率不是 115200；选到了别的串口设备（蓝牙/虚拟串口） |
-| ESP32 收到指令无动作 | 板载 LED 不在 GPIO2 或为低电平点亮，改固件 `LED_PIN` / `LED_ACTIVE_LOW` |
+| ESP32 收到指令无动作 | 外接 LED 不在 GPIO2 / 低电平点亮，改固件 `LED_PIN` / `LED_ACTIVE_LOW`；板载 WS2812 灯不亮则改 `RGB_LED_PIN` 或确认 `RGB_LED_ENABLED` |
 | 帧率低 | 调小 `FACE_DETECT_WIDTH`（如 240）；关掉预览窗口 `--no-window`；摄像头分辨率不要 4K |
 | 控制台中文乱码 | `chcp 65001` 后再运行，或忽略（画面上的状态行本身就是 ASCII） |
 
