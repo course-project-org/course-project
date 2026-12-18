@@ -41,7 +41,7 @@ for _stream in (sys.stdout, sys.stderr):
 # 下面三个值必须先用 `python device_probe.py` 确认，不要照抄示例：
 CAMERA_INDEX: int | None = 0      # 摄像头索引，例：1；None = 未配置（启动时会列出可用设备）
 MIC_INDEX: int | None = 1         # 麦克风索引，例：2；None = 系统默认输入设备
-SERIAL_PORT: str | None = "COM5"  # ESP32 串口，例："COM5"；None = 尝试自动识别 USB 串口
+SERIAL_PORT: str | None = "COM4"  # ESP32 串口，例："COM4"；None = 尝试自动识别 USB 串口
 
 BAUD_RATE = 115200                # 必须与 ESP32 固件一致
 SERIAL_BOOT_WAIT = 1.5            # 串口打开后等待 ESP32 稳定（秒）
@@ -56,7 +56,9 @@ FACE_MATCH_TOLERANCE = 0.5        # 仅 face_recognition 用：越小越严格
 FACE_LOST_GRACE = 1.0             # 人脸消失持续多久才发 FACE_LOST（秒），避免抖动刷屏
 
 # ---- 语音识别 ----
-VOICE_LANGUAGE = "zh-CN"          # 识别语言（Google Web Speech，需要联网）
+VOICE_ENGINE = "auto"             # "auto"=有 Vosk 模型就用离线识别，否则回退 Google | "vosk" | "google"
+VOSK_MODEL_DIR = "models/vosk-model-small-cn-0.22"  # 离线模型目录（相对 pc_app）
+VOICE_LANGUAGE = "zh-CN"          # 识别语言
 VOICE_LISTEN_TIMEOUT = 1.0        # 单次等待用户开口的超时（秒）
 VOICE_PHRASE_LIMIT = 4.0          # 单句最长录音时长（秒）
 VOICE_AMBIENT_ADJUST = 1.0        # 启动时环境噪声校准时长（秒），0 = 跳过
@@ -250,6 +252,8 @@ def main(argv=None) -> int:
         phrase_time_limit=VOICE_PHRASE_LIMIT,
         ambient_adjust=VOICE_AMBIENT_ADJUST,
         energy_threshold=VOICE_ENERGY_THRESHOLD,
+        engine=VOICE_ENGINE,
+        vosk_model_dir=VOSK_MODEL_DIR,
     )
     voice.start()
     voice_warned = False

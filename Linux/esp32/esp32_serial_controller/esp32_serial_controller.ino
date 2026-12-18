@@ -26,8 +26,15 @@
 #include <Arduino.h>
 
 // ========================= 可按板子修改的配置 =========================
-static const uint8_t LED_PIN = 2;              // 多数 ESP32 DevKit 板载 LED 为 GPIO2
+static const uint8_t LED_PIN = 2;              // 外接 LED 引脚（多数 ESP32 DevKit 板载 LED 为 GPIO2）
 static const bool LED_ACTIVE_LOW = false;      // 板载 LED 低电平点亮时改成 true
+// ESP32-S3 开发板板载 WS2812 彩灯：没有外接 LED 时用它当指示灯。
+// 不需要板载彩灯就把 RGB_LED_ENABLED 改成 false。
+static const bool RGB_LED_ENABLED = true;
+static const uint8_t RGB_LED_PIN = 48;         // ESP32-S3 DevKit 板载 RGB 灯一般为 GPIO48
+static const uint8_t RGB_ON_R = 0;             // 点亮颜色（0~255）：绿色
+static const uint8_t RGB_ON_G = 64;
+static const uint8_t RGB_ON_B = 0;
 static const uint32_t SERIAL_BAUD = 115200;    // 必须与电脑端 BAUD_RATE 一致
 static const uint16_t BLINK_ON_MS = 120;       // 闪烁：亮 / 灭 各持续时长
 static const uint16_t BLINK_OFF_MS = 120;
@@ -47,6 +54,14 @@ uint32_t blinkStamp = 0;        // 上一个半周期的起始时间
 void ledWrite(bool on) {
   ledPinLevel = on;
   digitalWrite(LED_PIN, LED_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+  if (RGB_LED_ENABLED) {
+    // 板载 WS2812：亮=绿色，灭=全黑（neopixelWrite 由 ESP32 内核提供）
+    if (on) {
+      neopixelWrite(RGB_LED_PIN, RGB_ON_R, RGB_ON_G, RGB_ON_B);
+    } else {
+      neopixelWrite(RGB_LED_PIN, 0, 0, 0);
+    }
+  }
 }
 
 void printState() {

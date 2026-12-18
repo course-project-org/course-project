@@ -19,3 +19,7 @@ desktop.ini
 .idea/
 .vscode/
 *.swp
+# Vosk offline model (large, download separately)
+Linux/pc_app/models/
+*.wav
+Linux/pc_app/demo_basic.py
