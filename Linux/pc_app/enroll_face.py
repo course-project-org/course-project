@@ -6,6 +6,8 @@
     python enroll_face.py                 # 默认机主，保存为 models/face/owner.npy
     python enroll_face.py --auto 3        # 检测到人脸自动采集 3 张（间隔 0.6 秒）
     python enroll_face.py --auto 3 --name 张三   # 白名单成员，保存为 owner_张三.npy
+    python enroll_face.py --list          # 查看当前白名单成员（不打开摄像头）
+    python enroll_face.py --delete 张三   # 移除成员模板（默认机主用 --delete 默认机主）
     python enroll_face.py --camera 1      # 临时指定摄像头索引
 
 按 q 或 Esc 取消退出。
@@ -35,15 +37,107 @@ WINDOW_NAME = "Enroll Face - SPACE capture / q quit"
 INVALID_NAME_CHARS = '\\/:*?"<>|'
 
 
+DEFAULT_MEMBER_ALIASES = ("默认机主", "owner.npy")
+
+
 def parse_args(argv=None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="录入白名单成员人脸特征（语音/手势控制前的身份注册）")
+    parser = argparse.ArgumentParser(description="录入/管理白名单成员人脸特征（语音/手势控制前的身份注册）")
     parser.add_argument("--camera", type=int, default=CAMERA_INDEX, help="摄像头索引")
     parser.add_argument("--samples", type=int, default=3, help="按空格采集的次数，默认 3")
     parser.add_argument("--auto", type=int, default=0, help="自动模式：检到人脸自动采集指定张数")
     parser.add_argument("--name", type=str, default=None,
                         help="成员姓名/标识，保存为 owner_<姓名>.npy；不填则覆盖默认机主 owner.npy")
+    parser.add_argument("--list", action="store_true", help="列出当前白名单成员（不打开摄像头）")
+    parser.add_argument("--delete", type=str, default=None, metavar="姓名",
+                        help="删除指定成员模板；删除默认机主用 --delete 默认机主")
     parser.add_argument("--no-window", action="store_true", help="自动模式不显示预览窗口")
     return parser.parse_args(argv)
+
+
+def resolve_owner_dir() -> str:
+    path = FACE_AUTH_OWNER_DIR
+    if os.path.isabs(path):
+        return path
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+
+
+def clean_member_name(raw: str):
+    """校验成员名，返回 (name, error_message)。"""
+    name = (raw or "").strip()
+    if not name:
+        return "", "[!] 姓名不能为空"
+    if (any(ch in name for ch in INVALID_NAME_CHARS)
+            or name in (".", "..") or name.endswith(".")):
+        return "", f"[!] 姓名不能包含路径字符 {INVALID_NAME_CHARS}，也不能以 . 结尾"
+    return name, ""
+
+
+def iter_templates(owner_dir: str):
+    """列出模板文件，返回 [(成员名, 路径)]，默认机主名字为空串。"""
+    entries = []
+    legacy = os.path.join(owner_dir, "owner.npy")
+    if os.path.isfile(legacy):
+        entries.append(("", legacy))
+    try:
+        for filename in sorted(os.listdir(owner_dir)):
+            if filename.startswith("owner_") and filename.endswith(".npy"):
+                name = filename[len("owner_"):-len(".npy")]
+                if name:
+                    entries.append((name, os.path.join(owner_dir, filename)))
+    except OSError:
+        pass
+    return entries
+
+
+def list_members(owner_dir: str = None) -> int:
+    owner_dir = owner_dir or resolve_owner_dir()
+    print(f"[i] 白名单模板目录: {owner_dir}")
+    entries = iter_templates(owner_dir)
+    if not entries:
+        print("[i] 白名单为空；运行 python enroll_face.py --auto 3 [--name 姓名] 录入")
+        return 0
+    for idx, (name, path) in enumerate(entries, 1):
+        try:
+            data = np.load(path)
+            if data.ndim == 1:
+                data = data.reshape(1, -1)
+            samples = f"{len(data)} 个样本"
+        except Exception as exc:
+            samples = f"损坏/无法读取（{exc}）"
+        who = name if name else "默认机主"
+        print(f"  {idx}. {who}  ({os.path.basename(path)}, {samples})")
+    print(f"[i] 共 {len(entries)} 位成员（{owner_dir}）")
+    return 0
+
+
+def delete_member(name: str, owner_dir: str = None) -> int:
+    owner_dir = owner_dir or resolve_owner_dir()
+    raw = (name or "").strip()
+    if raw in DEFAULT_MEMBER_ALIASES:
+        target = os.path.join(owner_dir, "owner.npy")
+        display = "默认机主"
+    else:
+        clean, err = clean_member_name(raw)
+        if err:
+            print(err.replace("姓名", "--delete 成员名"))
+            return 2
+        target = os.path.join(owner_dir, f"owner_{clean}.npy")
+        display = f"成员 {clean} "
+    if not os.path.isfile(target):
+        print(f"[!] 未找到{display}的模板: {target}")
+        entries = iter_templates(owner_dir)
+        if entries:
+            print("[i] 当前白名单: " + ", ".join(n if n else "默认机主" for n, _ in entries))
+        else:
+            print("[i] 当前白名单为空")
+        return 2
+    try:
+        os.remove(target)
+    except OSError as exc:
+        print(f"[!] 删除失败: {exc}")
+        return 3
+    print(f"[OK] 已移除{display}的模板: {target}")
+    return 0
 
 
 def save_owner(owner_file: str, features: List[np.ndarray], member: str = "") -> None:
@@ -61,18 +155,24 @@ def save_owner(owner_file: str, features: List[np.ndarray], member: str = "") ->
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    if args.list and args.delete is not None:
+        print("[!] --list 和 --delete 不能同时使用")
+        return 2
+    if args.list:
+        return list_members()
+    if args.delete is not None:
+        if args.name is not None:
+            print("[!] --delete 不能与 --name 同时使用")
+            return 2
+        return delete_member(args.delete)
     if args.no_window and args.auto <= 0:
         print("[!] --no-window 需要配合 --auto N 使用")
         return 2
     member = ""
     if args.name is not None:
-        member = args.name.strip()
-        if not member:
-            print("[!] --name 不能为空")
-            return 2
-        if (any(ch in member for ch in INVALID_NAME_CHARS)
-                or member in (".", "..") or member.endswith(".")):
-            print(f"[!] --name 不能包含路径字符 {INVALID_NAME_CHARS}，也不能以 . 结尾")
+        member, err = clean_member_name(args.name)
+        if err:
+            print(err.replace("姓名", "--name"))
             return 2
     try:
         engine = FaceAuthEngine(
@@ -97,6 +197,8 @@ def main(argv=None) -> int:
     target_file = (
         os.path.join(engine.owner_dir, f"owner_{member}.npy") if member else engine.owner_file
     )
+    if os.path.isfile(target_file):
+        print(f"[i] 将覆盖已有模板: {target_file}")
     title_name = "".join(ch for ch in member if 32 <= ord(ch) < 127).strip()
     if member and not title_name:
         title_name = "member"

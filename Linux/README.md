@@ -32,7 +32,7 @@ d:\Linux
 │  ├─ face_engine.py                      人脸检测后端（face_recognition / mediapipe 可切换）
 │  ├─ gesture_engine.py                   手势控制（MediaPipe Hands，捏合 / 握拳）
 │  ├─ face_auth.py                        人脸身份校验（OpenCV YuNet + SFace，支持多人白名单）
-│  ├─ enroll_face.py                      白名单人脸录入（owner.npy / owner_<姓名>.npy）
+│  ├─ enroll_face.py                      白名单人脸录入/管理（--name 录入，--list 查看，--delete 移除）
 │  ├─ voice_worker.py                     语音识别后台线程
 │  ├─ serial_link.py                      串口封装（按行发送 + 回执打印 + PING 握手）
 │  ├─ device_probe.py                     摄像头 / 麦克风 / 串口枚举
@@ -227,11 +227,31 @@ python enroll_face.py --auto 3 --name zhangsan  # 组员（英文/拼音标识�
 ```
 
 - 每个成员各自录一次即可，`main.py` 启动时会自动加载目录下所有 `owner_*.npy` 以及默认机主 `owner.npy`，并打印白名单名单；
-- 同一成员重新录入会覆盖其同名模板；要移除某成员，删除对应 `owner_xxx.npy` 即可；
+- 同一成员重新录入会覆盖其同名模板；要移除某成员可用下面的 `--delete` 命令（也可直接删除对应 `owner_xxx.npy`）；
 - 姓名可写中文（日志和文件名正常），但**画面叠加只支持 ASCII**，希望画面上显示名字请用拼音/英文（如 `--name zhangsan`），中文名在画面中显示为 `OWNER 0.62`；
 - 模板文件包含人脸特征，`.gitignore` 已忽略 `models/`，不要提交或外传；每台电脑需各自录入。
 
 看到 `[OK] 已保存成员 张三 的 3 组人脸特征到 ...\owner_张三.npy` 即完成；样本间最低相似度会打印出来供参考。
+
+**成员管理（不打开摄像头）**
+
+```powershell
+python enroll_face.py --list             # 查看白名单成员、模板文件与样本数
+python enroll_face.py --delete 张三      # 移除成员 张三（删除 owner_张三.npy）
+python enroll_face.py --delete 默认机主  # 移除默认机主（删除 owner.npy）
+```
+
+`--list` 示例输出：
+
+```text
+[i] 白名单模板目录: ...\Linux\pc_app\models\face
+  1. 默认机主  (owner.npy, 3 个样本)
+  2. zhangsan  (owner_zhangsan.npy, 3 个样本)
+  3. 张三  (owner_张三.npy, 3 个样本)
+[i] 共 3 位成员（...）
+```
+
+删除不存在或名字含路径字符的成员会返回退出码 2 并列出当前白名单；重新录入同名成员前若模板已存在，会提示 `将覆盖已有模板`。
 
 **第三步：运行与验证**
 
