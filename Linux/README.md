@@ -5,16 +5,20 @@
 ## 1. 架构与数据流
 
 ```
-手机 (DroidCam / Iriun Webcam)
-  ├─ 虚拟摄像头 ──> OpenCV 读帧 ──> 缩小检测 ──> 放大画框 ──┐
-  └─ 麦克风 ──> VB-CABLE 虚拟声卡 ──> 后台语音线程 ──> 关键词匹配 ──┤
-                                                                │
-                                              pyserial 按行发送 (USB)
-                                                                v
+手机 (DroidCam / Iriun / iVCam)
+  ├─ 虚拟摄像头 ──> OpenCV 读帧 ──┬─> 人脸检测 ──> FACE / FACE_LOST ──────────┐
+  │                               ├─> 手势识别（MediaPipe Hands）── pinch/fist ─┤
+  │                               └─> 身份校验（YuNet + SFace）── 机主门控 ─────┤
+  └─ 麦克风 ──> VB-CABLE 虚拟声卡 ──> 后台语音线程 ──> 关键词匹配 ──（需机主）──┤
+                                                                                │
+                                                              pyserial 按行发送 (USB)
+                                                                                v
                                               ESP32 @115200：LED_ON / LED_OFF / BLINK / FACE ...
-                                                                │
+                                                                                │
                                                      串口回执 ACK/STATE/ERR
 ```
+
+> 进阶功能：只有画面中识别到**已录入的机主**时，语音指令与手势指令才会下发给 ESP32；否则日志打印 `[拒绝]`，指令被忽略。
 
 > 手机热点必须是 **2.4GHz**：ESP32 只支持 2.4GHz（本实验里 ESP32 走 USB 串口，热点只为手机 App 与电脑同网段服务；Iriun/DroidCam 的 WiFi 模式需要电脑与手机在同一局域网）。
 
@@ -24,8 +28,11 @@
 d:\Linux
 ├─ README.md                              本部署说明
 ├─ pc_app\                                电脑端
-│  ├─ main.py                             主程序（顶部集中配置 + 主循环）
+│  ├─ main.py                             主程序（顶部集中配置 + 主循环 + 身份门控）
 │  ├─ face_engine.py                      人脸检测后端（face_recognition / mediapipe 可切换）
+│  ├─ gesture_engine.py                   手势控制（MediaPipe Hands，捏合 / 握拳）
+│  ├─ face_auth.py                        人脸身份校验（OpenCV YuNet + SFace）
+│  ├─ enroll_face.py                      机主人脸录入（生成 models/face/owner.npy）
 │  ├─ voice_worker.py                     语音识别后台线程
 │  ├─ serial_link.py                      串口封装（按行发送 + 回执打印 + PING 握手）
 │  ├─ device_probe.py                     摄像头 / 麦克风 / 串口枚举
@@ -152,6 +159,8 @@ SERIAL_PORT: str | None = "COM5" # ESP32 串口
 
 留 `None` 时程序会自己扫描：只有一个候选就自动使用并打印提示，有多个则列出候选后退出，不会瞎猜。
 
+进阶功能相关配置也在配置区：`GESTURE_ENABLED`、`GESTURE_ACTIONS`（手势→指令映射）、`GESTURE_STABLE_FRAMES` / `GESTURE_COOLDOWN`（防抖）；`FACE_AUTH_ENABLED`、`FACE_AUTH_THRESHOLD`（相似度阈值，默认 0.40）、`FACE_AUTH_TIMEOUT`（机主离开后 3 秒内仍可控制）、`FACE_AUTH_INTERVAL`（每 N 帧校验一次，默认 3）、`FACE_AUTH_OWNER_FILE`（机主模板路径）。
+
 ### 6.3 运行
 
 ```powershell
@@ -165,9 +174,11 @@ python main.py
 ```powershell
 python main.py --camera 1 --mic 1 --port COM5 --backend mediapipe
 python main.py --no-window          # 无预览窗口（Ctrl+C 退出）
+python main.py --no-gesture         # 关闭手势控制
+python main.py --no-face-auth       # 关闭人脸身份校验（语音/手势不再要求识别到机主）
 ```
 
-启动后应看到：`ESP32 已响应（PONG）`、预览窗口顶部 `FPS / FACE / SERIAL` 状态行。
+启动后应看到：`ESP32 已响应（PONG）`、预览窗口顶部 `FPS / FACE / AUTH / GESTURE / SERIAL` 状态行。
 
 ### 6.4 支持的语音指令（可改 `VOICE_COMMANDS`）
 
@@ -180,7 +191,56 @@ python main.py --no-window          # 无预览窗口（Ctrl+C 退出）
 
 人脸事件：出现 → `FACE`（ESP32 闪 1 下），消失 1 秒后 → `FACE_LOST`（仅回执）。
 
-### 6.5 串口协议
+### 6.5 手势控制与人脸身份校验（进阶）
+
+**功能说明**
+
+| 功能 | 实现 | 触发动作 | 说明 |
+| --- | --- | --- | --- |
+| 手势开灯 | MediaPipe Hands 21 关键点几何判定 | 捏合（拇指+食指指尖相碰、其余三指伸直）→ `LED_ON` | 需机主认证通过；连续 3 帧稳定才触发，同一手势保持不重复，冷却 1 秒 |
+| 手势关灯 | 同上 | 握拳（四指全弯）→ `LED_OFF` | 同上 |
+| 身份校验 | OpenCV YuNet 检测 + SFace 128 维特征 | 仅当余弦相似度 ≥ `FACE_AUTH_THRESHOLD`（0.40）判为机主 | 每 3 帧校验一次降低耗时；机主离开超过 3 秒自动锁定 |
+| 陌生人拒绝 | 机主门控 | 语音/手势都不下发 ESP32，日志打印 `[拒绝] ...`，画面人脸框红色 `UNKNOWN` | 机主框为绿色 `OWNER xx.xx` |
+
+**第一步：放置模型文件（不入库，需手动下载）**
+
+在 `Linux/pc_app/` 下执行（PowerShell）：
+
+```powershell
+New-Item -ItemType Directory -Force models\face | Out-Null
+curl.exe -L -o models\face\face_detection_yunet_2023mar.onnx `
+  https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx
+curl.exe -L -o models\face\face_recognition_sface_2021dec.onnx `
+  https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx
+```
+
+两个文件大小应分别约 227 KB、37 MB。**注意**：这两个模型是 Git LFS 存储的，不要用 jsDelivr 或 GitHub 网页 raw 地址，否则只会下到 131 字节的 LFS 指针文件。
+
+**第二步：录入机主人脸**
+
+```powershell
+.\.venv\Scripts\activate
+python enroll_face.py              # 窗口模式：正对镜头，按 SPACE 采集 3 张（按 q 取消）
+python enroll_face.py --auto 3     # 自动模式：检测到最大人脸后每隔 0.6s 自动采集 3 张
+```
+
+看到 `已保存机主人脸模板: models\face\owner.npy` 即完成；样本间最低相似度会打印出来供参考。换人或光线变化大时重新运行即可覆盖。
+
+**第三步：运行与验证**
+
+```powershell
+python main.py
+```
+
+1. 正常面对摄像头，约 0.5 秒后日志出现 `[认证] 机主已通过人脸校验（相似度 x.xx）`，画面人脸框变绿色 `OWNER`；
+2. 做捏合手势保持 2 秒 → `[事件] 手势 pinch -> LED_ON` → `[PC -> ESP32] LED_ON` → `ACK:LED_ON`，板载灯亮绿；
+3. 张开手 1 秒后握拳 2 秒 → `[事件] 手势 fist -> LED_OFF` → `ACK:LED_OFF`，灯灭；
+4. 移开视线/陌生人出现在画面 → 日志 `[认证] 机主离开或超时，控制已锁定`，此后手势和语音都会打印 `[拒绝] 未识别到机主...` 且不下发指令；
+5. 未运行 `enroll_face.py`（没有 `owner.npy`）时，启动会提示 `未找到机主人脸数据，身份校验不生效`，不会阻塞语音/手势演示。
+
+> 阈值调整：相似度阈值默认 `FACE_AUTH_THRESHOLD = 0.40`（SFace 官方建议 0.363），误拒多就调低到 0.36，过于宽松就调到 0.45。
+
+### 6.6 串口协议
 
 | PC → ESP32 | 说明 |
 | --- | --- |
@@ -215,7 +275,11 @@ python main.py --no-window          # 无预览窗口（Ctrl+C 退出）
 | `打开串口 COMx 失败: Access is denied` | Arduino 串口监视器/其他程序占着串口，先关掉 |
 | 串口打开但一直 `未收到 PONG` | 固件没烧录；波特率不是 115200；选到了别的串口设备（蓝牙/虚拟串口） |
 | ESP32 收到指令无动作 | 外接 LED 不在 GPIO2 / 低电平点亮，改固件 `LED_PIN` / `LED_ACTIVE_LOW`；板载 WS2812 灯不亮则改 `RGB_LED_PIN` 或确认 `RGB_LED_ENABLED` |
-| 帧率低 | 调小 `FACE_DETECT_WIDTH`（如 240）；关掉预览窗口 `--no-window`；摄像头分辨率不要 4K |
+| 帧率低 | 调小 `FACE_DETECT_WIDTH`（如 240）；关掉预览窗口 `--no-window`；摄像头分辨率不要 4K；增大 `FACE_AUTH_INTERVAL`（如 5）或 `--no-gesture` |
+| 手势不触发 | 手要完整入镜、离镜头约 40–60cm、手心朝镜头；捏合时拇指食指指尖要相碰且其余三指伸直；保持 2 秒（连续 3 帧稳定才触发）；确认 `GESTURE_ENABLED=True` 且未加 `--no-gesture` |
+| 一直提示 `未找到机主人脸数据` | 还没录入机主，先在 `pc_app` 目录运行 `python enroll_face.py --auto 3` 生成 `models\face\owner.npy` |
+| 机主老是认证失败 / 陌生人也能通过 | 看画面相似度：机主实测约 0.43–0.59，陌生人接近 0；在 `main.py` 微调 `FACE_AUTH_THRESHOLD`（默认 0.40）；录入时正对镜头、光线均匀、避免逆光 |
+| 安装 iVCam 后说话没反应 | 虚拟麦克风会插入设备列表导致原有索引漂移；重跑 `python device_probe.py` 确认实际麦克风索引并用 `--mic N` 指定 |
 | 控制台中文乱码 | `chcp 65001` 后再运行，或忽略（画面上的状态行本身就是 ASCII） |
 
 ## 8. 现场验收清单
@@ -226,3 +290,9 @@ python main.py --no-window          # 无预览窗口（Ctrl+C 退出）
 3. 预览窗口 FPS ≥ 15，人脸框随人头稳定跟随；
 4. 说“开灯/关灯”能看到 `[PC -> ESP32] LED_ON` 与 ESP32 回执 `ACK:LED_ON`；
 5. 退出程序后 LED 处于熄灭状态（程序会补发 `LED_OFF`）。
+
+进阶项（可选）：
+
+6. 机主认证：画面人脸框绿色 `OWNER`，日志 `[认证] 机主已通过人脸校验`；
+7. 捏合手势 → `LED_ON`、握拳 → `LED_OFF`，均有 `ACK` 与 `STATE` 回执；
+8. 非机主（未录入的人或遮挡 `owner.npy` 为空）时，语音/手势被拒绝并打印 `[拒绝]`，不操作 LED。

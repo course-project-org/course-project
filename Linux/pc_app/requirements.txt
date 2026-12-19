@@ -17,9 +17,16 @@ PyAudio>=0.2.13
 # 离线语音识别（可选，强烈推荐）：模型放 models/vosk-model-small-cn-0.22 后自动启用，无需联网
 vosk>=0.3.45
 
-# 人脸检测默认后端（Windows 上无需编译，直接有 wheel）
-# 0.10.14 已从 PyPI 下架，改用最后一个保留 solutions.face_detection 的 0.10.x 版本
+# 人脸检测默认后端 + 手势识别（MediaPipe Hands）共用（Windows 上无需编译，直接有 wheel）
+# 0.10.14 已从 PyPI 下架，改用最后一个保留 solutions.face_detection / solutions.hands 的 0.10.x 版本
 mediapipe==0.10.21
+
+# 人脸身份校验（YuNet + SFace）使用 OpenCV 自带接口 cv2.FaceDetectorYN / cv2.FaceRecognizerSF，
+# opencv-python>=4.8 已包含，无需额外 pip 包。
+# 但两个 ONNX 模型文件需手动下载放到 models/face/（目录已加入 .gitignore，不入库）：
+#   models/face/face_detection_yunet_2023mar.onnx       （约 227 KB）
+#   models/face/face_recognition_sface_2021dec.onnx     （约 37 MB）
+# 下载地址与命令见 Linux/README.md 第 6.5 节
 
 # ---------------------------------------------------------------------------
 # 可选：优先方案 face_recognition（依赖 dlib，Windows 上需要编译，装不上就用 mediapipe）

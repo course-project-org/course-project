@@ -23,7 +23,9 @@ import time
 import cv2
 
 from device_probe import is_usb_serial, list_serial_ports, scan_cameras
+from face_auth import FaceAuthEngine, FaceAuthError
 from face_engine import FaceDetectorError, create_detector
+from gesture_engine import GestureEngineError, HandGestureEngine
 from serial_link import SerialLink, SerialLinkError
 from voice_worker import VoiceWorker
 
@@ -54,6 +56,25 @@ FACE_MODEL_SELECTION = 0          # mediapipe: 0=近距(<2m) 1=远距(<5m)
 KNOWN_FACES_DIR = "known_faces"   # 仅 face_recognition 用：放 姓名.jpg 做身份识别（可选）
 FACE_MATCH_TOLERANCE = 0.5        # 仅 face_recognition 用：越小越严格
 FACE_LOST_GRACE = 1.0             # 人脸消失持续多久才发 FACE_LOST（秒），避免抖动刷屏
+
+# ---- 手势控制（MediaPipe Hands）----
+GESTURE_ENABLED = True            # 是否启用手势控制
+GESTURE_STABLE_FRAMES = 3         # 同一手势连续多少帧才触发（防抖）
+GESTURE_COOLDOWN = 1.0            # 两次手势触发的最小间隔（秒）
+GESTURE_ACTIONS = {               # 手势 -> 串口指令
+    "pinch": "LED_ON",            # 拇指食指捏合（OK 手势）开灯
+    "fist": "LED_OFF",            # 握拳关灯
+}
+
+# ---- 人脸身份校验（OpenCV YuNet + SFace）----
+FACE_AUTH_ENABLED = True          # 是否启用身份校验（开启后语音/手势指令只对机主生效）
+FACE_AUTH_MODEL_DIR = "models/face"
+FACE_AUTH_DETECT_MODEL = "face_detection_yunet_2023mar.onnx"
+FACE_AUTH_RECOGNIZE_MODEL = "face_recognition_sface_2021dec.onnx"
+FACE_AUTH_OWNER_FILE = "models/face/owner.npy"   # 由 enroll_face.py 生成
+FACE_AUTH_THRESHOLD = 0.40        # 余弦相似度阈值（SFace 官方建议 0.363，越大越严格）
+FACE_AUTH_TIMEOUT = 3.0           # 机主人脸消失后多少秒内仍允许控制（秒）
+FACE_AUTH_INTERVAL = 3            # 每 N 帧做一次身份校验（抽帧降耗时，3 帧≈0.1s 足够及时）
 
 # ---- 语音识别 ----
 VOICE_ENGINE = "auto"             # "auto"=有 Vosk 模型就用离线识别，否则回退 Google | "vosk" | "google"
@@ -150,8 +171,11 @@ def draw_overlay(
     fps: float,
     face_present: bool,
     link: SerialLink,
-    last_voice: str,
+    last_action: str,
     detector_desc: str,
+    gesture_name: str = "OFF",
+    auth_faces=None,
+    auth_status: str = "OFF",
 ) -> None:
     """在整帧上画人脸框和状态行（文字用 ASCII，避免 OpenCV 中文乱码）。"""
     for box in boxes:
@@ -161,11 +185,23 @@ def draw_overlay(
         cv2.putText(frame, text, (box.left, max(14, box.top - 6)),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 220, 0), 1, cv2.LINE_AA)
 
+    # 身份校验框：机主绿色，陌生人红色
+    frame_h = frame.shape[0]
+    for face in auth_faces or []:
+        color = (0, 220, 0) if face.is_owner else (0, 0, 255)
+        cv2.rectangle(frame, (face.left, face.top), (face.right, face.bottom), color, 2)
+        y = min(frame_h - 6, face.bottom + 16)
+        cv2.putText(frame, face.label, (face.left, y), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(frame, face.label, (face.left, y), cv2.FONT_HERSHEY_SIMPLEX,
+                    0.5, color, 1, cv2.LINE_AA)
+
     lines = [
         f"FPS {fps:5.1f}  {detector_desc}",
-        f"FACE {'YES' if face_present else 'no '}   SERIAL {link.port or '-'} "
+        f"FACE {'YES' if face_present else 'no '}   AUTH {auth_status}   SERIAL {link.port or '-'} "
         f"[{'OPEN' if link.is_open else 'CLOSED'}]",
-        f"last: {last_voice or '-'}",
+        f"GESTURE {gesture_name}",
+        f"last: {last_action or '-'}",
         f"ESP32: {link.last_reply or '-'}",
     ]
     for index, line in enumerate(lines):
@@ -186,6 +222,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--backend", choices=["auto", "face_recognition", "mediapipe"],
                         help="人脸检测后端，覆盖 FACE_BACKEND")
     parser.add_argument("--no-window", action="store_true", help="不显示预览窗口（无头运行）")
+    parser.add_argument("--no-gesture", action="store_true", help="禁用手势控制")
+    parser.add_argument("--no-face-auth", action="store_true",
+                        help="禁用人脸身份校验（语音/手势不再要求识别到机主）")
     return parser.parse_args(argv)
 
 
@@ -242,6 +281,35 @@ def main(argv=None) -> int:
     link.start_reader()
     link.handshake()
 
+    # ---- 3.5 手势识别与人脸身份校验 ----
+    gesture_engine = None
+    if GESTURE_ENABLED and not args.no_gesture:
+        try:
+            gesture_engine = HandGestureEngine(
+                stable_frames=GESTURE_STABLE_FRAMES,
+                cooldown=GESTURE_COOLDOWN,
+            )
+        except GestureEngineError as exc:
+            print(f"[!] 手势识别不可用，已跳过：{exc}")
+
+    face_auth_engine = None
+    face_auth_required = False
+    if FACE_AUTH_ENABLED and not args.no_face_auth:
+        try:
+            face_auth_engine = FaceAuthEngine(
+                model_dir=FACE_AUTH_MODEL_DIR,
+                detect_model=FACE_AUTH_DETECT_MODEL,
+                recognize_model=FACE_AUTH_RECOGNIZE_MODEL,
+                owner_file=FACE_AUTH_OWNER_FILE,
+                threshold=FACE_AUTH_THRESHOLD,
+            )
+            if face_auth_engine.owner_loaded:
+                face_auth_required = True
+            else:
+                print("[i] 未找到机主人脸数据，身份校验不生效；先运行：python enroll_face.py")
+        except FaceAuthError as exc:
+            print(f"[!] 人脸身份校验不可用，已跳过：{exc}")
+
     # ---- 4. 语音线程 ----
     voice_queue: "queue.Queue[str]" = queue.Queue(maxsize=32)
     voice = VoiceWorker(
@@ -264,12 +332,22 @@ def main(argv=None) -> int:
     print(f"  麦克风 : {mic_index if mic_index is not None else '系统默认'}")
     print(f"  串口   : {port} @ {BAUD_RATE}")
     print(f"  语音指令: {', '.join(f'{k}->{v}' for k, v in VOICE_COMMANDS.items())}")
+    print(f"  手势控制: " + ("开启 " + str(GESTURE_ACTIONS) if gesture_engine else "关闭"))
+    if face_auth_engine is None or not face_auth_required:
+        print("  身份校验: 未启用（语音/手势对所有人生效）")
+    else:
+        print(f"  身份校验: 开启（仅机主可控制，阈值 {FACE_AUTH_THRESHOLD:.2f}，"
+              f"识别后 {FACE_AUTH_TIMEOUT:.1f}s 内有效）")
     print("  按 q 或 Esc 退出（不显示窗口时按 Ctrl+C）")
     print("=" * 62 + "\n")
 
     face_present = False
     last_face_seen = 0.0
-    last_voice_command = ""
+    last_owner_seen = 0.0
+    owner_was_verified = False
+    last_action = ""
+    auth_faces = []
+    auth_tick = 0
     failures = 0
     fps = 0.0
     previous_tick = cv2.getTickCount()
@@ -301,6 +379,55 @@ def main(argv=None) -> int:
                 print("[事件] 人脸消失")
                 link.send("FACE_LOST")
 
+            # ---- 人脸身份校验：YuNet + SFace（每隔 N 帧做一次，降低每帧耗时）----
+            if face_auth_engine is not None and face_auth_required:
+                auth_tick += 1
+                if auth_tick == 1 or auth_tick % FACE_AUTH_INTERVAL == 0:
+                    try:
+                        auth_faces = face_auth_engine.analyze(frame)
+                    except Exception as exc:
+                        print(f"[人脸校验] 本帧分析失败: {exc}")
+            else:
+                auth_faces = []
+            owner_seen = any(face.is_owner for face in auth_faces)
+            if owner_seen:
+                last_owner_seen = now
+
+            if face_auth_required:
+                owner_verified = (now - last_owner_seen) <= FACE_AUTH_TIMEOUT
+                if owner_verified and not owner_was_verified:
+                    best = max((f.similarity for f in auth_faces if f.is_owner), default=0.0)
+                    print(f"[认证] 机主已通过人脸校验（相似度 {best:.2f}）")
+                elif not owner_verified and owner_was_verified:
+                    print("[认证] 机主离开或超时，控制已锁定")
+                owner_was_verified = owner_verified
+                if owner_verified:
+                    auth_status = "OWNER"
+                elif auth_faces:
+                    auth_status = "UNKNOWN"
+                else:
+                    auth_status = "NONE"
+            else:
+                owner_verified = True
+                auth_status = "OFF"
+
+            # ---- 手势：捏合开灯 / 握拳关灯（同样受身份校验限制）----
+            gesture_result = None
+            gesture_name = "OFF"
+            if gesture_engine is not None:
+                gesture_result = gesture_engine.process(frame)
+                gesture_name = gesture_result.name.upper()
+                if gesture_result.triggered:
+                    g_command = GESTURE_ACTIONS.get(gesture_result.name)
+                    if g_command:
+                        if owner_verified:
+                            print(f"[事件] 手势 {gesture_result.name} -> {g_command}")
+                            link.send(g_command)
+                            last_action = f"gesture {gesture_result.name} -> {g_command}"
+                        else:
+                            print(f"[拒绝] 未识别到机主，忽略手势 {gesture_result.name} -> {g_command}")
+                            last_action = f"DENIED gesture {gesture_result.name}"
+
             # ---- 语音：只在这里读队列并发串口，串口访问集中在主线程 ----
             while True:
                 try:
@@ -309,9 +436,13 @@ def main(argv=None) -> int:
                     break
                 command = match_voice_command(text)
                 if command:
-                    print(f"[事件] 语音指令 “{text}” -> {command}")
-                    link.send(command)
-                    last_voice_command = f"{text} -> {command}"
+                    if owner_verified:
+                        print(f"[事件] 语音指令 “{text}” -> {command}")
+                        link.send(command)
+                        last_action = f"{text} -> {command}"
+                    else:
+                        print(f"[拒绝] 未识别到机主，忽略语音指令 “{text}” -> {command}")
+                        last_action = f"DENIED: {text}"
                 else:
                     print(f"[事件] 语音“{text}”未匹配到指令")
                     if VOICE_UNMATCHED_COMMAND:
@@ -329,8 +460,11 @@ def main(argv=None) -> int:
                 fps = 0.9 * fps + 0.1 * (1.0 / elapsed) if fps else 1.0 / elapsed
 
             if show_window:
-                draw_overlay(frame, boxes, fps, face_present, link, last_voice_command,
-                             detector.describe)
+                if gesture_engine is not None and gesture_result is not None:
+                    gesture_engine.draw(frame, gesture_result)
+                draw_overlay(frame, boxes, fps, face_present, link, last_action,
+                             detector.describe, gesture_name=gesture_name,
+                             auth_faces=auth_faces, auth_status=auth_status)
                 cv2.imshow(WINDOW_NAME, frame)
                 key = cv2.waitKey(1) & 0xFF
                 if key in (ord("q"), 27):
@@ -348,6 +482,8 @@ def main(argv=None) -> int:
             pass
         cap.release()
         detector.close()
+        if gesture_engine is not None:
+            gesture_engine.close()
         if show_window:
             cv2.destroyAllWindows()
 

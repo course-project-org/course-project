@@ -19,8 +19,11 @@ course-project/
     │   └── esp32_serial_controller/
     │       └── esp32_serial_controller.ino    ESP32 固件
     └── pc_app/
-        ├── main.py               主程序（配置区 + 主循环）
+        ├── main.py               主程序（配置区 + 主循环 + 身份门控）
         ├── face_engine.py        人脸检测（mediapipe / face_recognition）
+        ├── gesture_engine.py     手势控制（MediaPipe Hands：捏合开灯 / 握拳关灯）
+        ├── face_auth.py          人脸身份校验（OpenCV YuNet + SFace）
+        ├── enroll_face.py        机主人脸录入脚本（生成 models/face/owner.npy）
         ├── voice_worker.py       语音识别后台线程
         ├── serial_link.py        串口通信封装
         ├── device_probe.py       摄像头 / 麦克风 / 串口探测
@@ -65,10 +68,13 @@ python main.py             # 运行主程序
 | 3 | 预览帧率 | 预览窗口 FPS ≥ 15，人脸框稳定跟随 | ✅ 通过 | 实测 27.8 FPS（120 帧 / 4.31s，检测均耗时 4.5ms/帧）；预览窗口叠加显示 30.6 FPS，人脸框稳定跟随 |
 | 4 | 语音控制 | 说「开灯/关灯」出现 `[PC -> ESP32] LED_ON` 与 `ACK:LED_ON` | ✅ 通过 | Vosk 离线识别：「开灯」→ `LED_ON` → `ACK:LED_ON` / `STATE:LED=1`（板载 RGB 亮绿）；「关灯」→ `LED_OFF` → `ACK:LED_OFF` / `STATE:LED=0` |
 | 5 | 退出保护 | 退出程序后 LED 熄灭（程序补发 `LED_OFF`） | ✅ 通过 | LED=1（亮）状态下按 `q` 退出：自动发送 `LED_OFF` → `ACK:LED_OFF` / `STATE:LED=0` → `[i] 已退出`，板载灯熄灭 |
+| 6 | 手势控制（进阶） | 捏合开灯、握拳关灯 | ✅ 通过 | 机主认证状态下：捏合 → `[事件] 手势 pinch -> LED_ON` → `ACK:LED_ON` / `STATE:LED=1`；握拳 → `fist -> LED_OFF` → `ACK:LED_OFF` / `STATE:LED=0`；保持同一手势不重复触发 |
+| 7 | 人脸身份校验（进阶） | 机主通过后语音/手势才生效 | ✅ 通过 | `enroll_face.py` 采集本人 3 张样本；运行时实测机主余弦相似度 0.43–0.59（阈值 0.40），日志 `[认证] 机主已通过人脸校验`，随后语音「开灯/关灯」、手势控制均正常触发 |
+| 8 | 陌生人拒绝（进阶） | 未识别到机主时语音/手势被拒绝且不下发指令 | ✅ 通过 | 临时用随机特征模板模拟陌生人：画面人脸框红色 `UNKNOWN`，日志 `[拒绝] 未识别到机主，忽略手势 pinch -> LED_ON`、`[拒绝] 未识别到机主，忽略语音指令 “开灯” -> LED_ON`，控制台无任何 `LED_ON/LED_OFF` 下发 ESP32 |
 
 状态标记：⬜ 未执行 / ✅ 通过 / ❌ 不通过
 
-**验收环境（2026-12-18）**：ESP32-S3-N16R8（板载 WS2812 RGB 灯，GPIO48，走原生 USB 口 → COM4）；Python 3.11.9 / opencv 4.11.0.86 / mediapipe 0.10.21 / pyserial 3.5 / vosk（离线中文模型 `vosk-model-small-cn-0.22`）；ESP32 板包 `esp32:esp32@2.0.17`。未接外接 LED，直接用板载 RGB 灯珠作指示灯。运行截图见 [docs/screenshots/demo_preview.png](docs/screenshots/demo_preview.png)。
+**验收环境（2026-12-18 基础项 / 2026-12-19 进阶项）**：ESP32-S3-N16R8（板载 WS2812 RGB 灯，GPIO48，走原生 USB 口 → COM4）；Python 3.11.9 / opencv 4.11.0.86 / mediapipe 0.10.21 / pyserial 3.5 / vosk（离线中文模型 `vosk-model-small-cn-0.22`）；ESP32 板包 `esp32:esp32@2.0.17`。未接外接 LED，直接用板载 RGB 灯珠作指示灯。进阶功能：手势用 MediaPipe Hands（`model_complexity=0`），身份校验用 OpenCV YuNet + SFace（模型在 `models/face/`，不入库）。语音测试使用本机麦克风阵列（安装 iVCam 后麦克风索引漂移，运行时用 `--mic 3`，索引以 `device_probe.py` 现场结果为准）。运行截图见 [docs/screenshots/demo_preview.png](docs/screenshots/demo_preview.png)。
 
 ## 文档
 
