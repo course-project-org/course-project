@@ -44,9 +44,10 @@ d:\Linux
 ## 3. 准备工作（按顺序做）
 
 1. **手机热点**：2.4GHz 频段、密码已知；手机和电脑连同一个热点。
-2. **虚拟摄像头**：手机装 DroidCam 或 Iriun Webcam 客户端，电脑装对应 PC 端；安装时如果 Windows 弹出“是否允许安装设备软件/驱动”，必须点**允许/安装**，否则 `cv2.VideoCapture` 看不到该摄像头。
+2. **虚拟摄像头**：本机实测使用 **iVCam**（电脑端 7.4.2 + 手机 App，需连同一 Wi-Fi）：电脑端打开 `e2eSoft iVCam` 客户端并保持运行，手机 App 扫描客户端二维码或选择电脑连接，连接成功后电脑会出现 `e2eSoft iVCam` 虚拟摄像头（本机索引 2，画面带 `iVCam` 水印）。DroidCam / Iriun Webcam 可作备选，安装时如果 Windows 弹出“是否允许安装设备软件/驱动”，必须点**允许/安装**，否则 `cv2.VideoCapture` 看不到该摄像头。
 3. **虚拟麦克风（关键）**：
-   - 手机 App 的声音通常**不会**自动变成一个电脑可录音的输入设备。最稳的做法是 **VB-CABLE**：
+   - **iVCam（本机实测方案）**：电脑端会同时注册 `麦克风 (e2eSoft iVCam)`（本机索引 1），手机连上后可直接收音，无需 VB-CABLE；重跑 `python device_probe.py` 确认实际索引后填入 `MIC_INDEX`。
+   - **DroidCam / Iriun（备选）**：手机 App 的声音通常**不会**自动变成一个电脑可录音的输入设备，最稳的做法是 **VB-CABLE**：
      1. 安装 VB-CABLE 驱动并重启；
      2. Windows「设置 → 系统 → 声音 → 输入」里能看到 `CABLE Output`；
      3. 用手机 App 把音频播放到电脑（DroidCam 客户端勾选音频/USB 音频），再把电脑的**播放**默认设备设为 `CABLE Input`（或者用 App 自带虚拟声卡，如 DroidCam 的 `DroidCam Virtual Audio`）；
@@ -112,6 +113,20 @@ python device_probe.py --snapshot
            hwid=USB VID:PID=10C4:EA60 ...
 ```
 
+本机手机 iVCam 已连接时的实测扫描结果：
+
+```
+== 摄像头扫描（索引 0..5，后端=dshow）==
+  [0] 可用  640x480             <- 笔记本内置摄像头
+  [2] 可用  640x480             <- iVCam 手机画面（带 iVCam 水印）
+  [3] 可用  640x480             <- DroidCam 占位画面
+== 麦克风扫描（speech_recognition 索引）==
+  [1] 麦克风 (e2eSoft iVCam)    <- 手机麦克风
+  [3] 麦克风阵列 (Intel 智音)   <- 笔记本内置麦克风
+== 串口扫描 ==
+  COM4     USB 串行设备 (COM4)  hwid=USB VID:PID=303A:1001 ...
+```
+
 - 摄像头索引不确定时用 `--snapshot`，会保存 `probe_snapshots\camera_N.jpg`，打开图片一眼就能认出面。
 - 串口也可以用「设备管理器 → 端口(COM 和 LPT)」或 Arduino IDE「工具 → 端口」确认。
 - **不要照抄示例值**：索引/COM 口随插拔顺序变化，每次现场都要确认。
@@ -152,9 +167,9 @@ esptool.exe --chip esp32s3 --port COM4 --baud 115200 --no-stub write_flash `
 编辑 [main.py](file:///d:/Linux/pc_app/main.py) 顶部「现场配置区」三个值（其余用默认即可）：
 
 ```python
-CAMERA_INDEX: int | None = 1     # 手机虚拟摄像头索引
-MIC_INDEX: int | None = 1        # CABLE Output 的索引
-SERIAL_PORT: str | None = "COM5" # ESP32 串口
+CAMERA_INDEX: int | None = 2     # iVCam 手机虚拟摄像头（笔记本内置摄像头为 0）
+MIC_INDEX: int | None = 1        # 麦克风 (e2eSoft iVCam)，来自手机（笔记本麦克风阵列为 3）
+SERIAL_PORT: str | None = "COM4" # ESP32 串口
 ```
 
 留 `None` 时程序会自己扫描：只有一个候选就自动使用并打印提示，有多个则列出候选后退出，不会瞎猜。
@@ -172,7 +187,8 @@ python main.py
 临时覆盖配置（不改文件）：
 
 ```powershell
-python main.py --camera 1 --mic 1 --port COM5 --backend mediapipe
+python main.py --camera 2 --mic 1 --port COM4 --backend mediapipe   # 手机 iVCam 方案
+python main.py --camera 0 --mic 3 --port COM4                       # 改用笔记本内置摄像头/麦克风
 python main.py --no-window          # 无预览窗口（Ctrl+C 退出）
 python main.py --no-gesture         # 关闭手势控制
 python main.py --no-face-auth       # 关闭人脸身份校验（语音/手势不再要求识别到机主）
@@ -291,12 +307,13 @@ python main.py
 | 现象 | 排查 |
 | --- | --- |
 | `device_probe.py` 扫不到手机摄像头 | 装驱动时弹窗没点“允许”；App 未连接；被微信/钉钉/浏览器占用；换 `--api msmf` 再试 |
+| 摄像头画面显示“正在等待 iVCam 连接...” | 电脑端 `e2eSoft iVCam` 客户端未运行，或手机 App 未连上；打开电脑端客户端，手机与电脑连同一 Wi-Fi，在手机 App 里扫码/选择电脑连接 |
 | 摄像头能开但画面全黑 | App 端相机权限未开；手机锁屏；WiFi 模式带宽不足（改用 USB 数据线模式） |
 | `无法打开摄像头 N` | 索引填错，重跑 `device_probe.py`；关掉占用摄像头的程序 |
-| 麦克风列表里没有手机声音 | 没装 VB-CABLE 或没有把播放设备指到 `CABLE Input`；DroidCam 音频未勾选 |
-| 说话没反应、`[语音] 听到:` 从不出现 | `MIC_INDEX` 指向了内置麦克风；`VOICE_ENERGY_THRESHOLD` 太高（设 `None` 自动）；环境噪声校准期间要安静 |
+| 麦克风列表里没有手机声音 | iVCam 需手机处于连接状态（本机用 `[1] 麦克风 (e2eSoft iVCam)`）；DroidCam 备选方案需装 VB-CABLE 或勾选音频/USB 音频 |
+| 说话没反应、`[语音] 听到:` 从不出现 | `MIC_INDEX` 指向了内置/未连接的虚拟麦克风（手机未连 iVCam 时改用 `--mic 3` 指向本机阵列）；`VOICE_ENERGY_THRESHOLD` 太高（设 `None` 自动）；环境噪声校准期间要安静 |
 | `识别服务不可用 (RequestError)` | Google 识别需要联网，检查热点网络/代理；更推荐离线方案：`pip install vosk`，下载 `vosk-model-small-cn-0.22` 解压到 `pc_app\models\vosk-model-small-cn-0.22`（目录内含 `conf\` 即生效，模型目录不入库），`VOICE_ENGINE="auto"` 会自动优先用 Vosk |
-| 说话识别出乱词 / 麦克风无声 | 麦克风要按设备原生采样率录音再重采样到 16kHz（`voice_worker.py` 已处理）；Intel 智音麦克风阵列用索引 1 |
+| 说话识别出乱词 / 麦克风无声 | 麦克风要按设备原生采样率录音再重采样到 16kHz（`voice_worker.py` 已处理）；本机 Intel 智音麦克风阵列索引为 3，iVCam 虚拟麦克风为索引 1，以 `device_probe.py` 实际输出为准 |
 | `face_recognition 不可用` | 见 4.1，直接切 `FACE_BACKEND="mediapipe"` |
 | `mediapipe` 报 `solutions` 不存在 | 版本不匹配，`python -m pip install "mediapipe==0.10.21"` |
 | `打开串口 COMx 失败: Access is denied` | Arduino 串口监视器/其他程序占着串口，先关掉 |
@@ -307,8 +324,9 @@ python main.py
 | 一直提示 `未找到白名单人脸数据` | 还没录入任何人，先在 `pc_app` 目录运行 `python enroll_face.py --auto 3`（默认机主）或加 `--name 姓名`（组员）生成 `models\face\owner*.npy` |
 | 新加入的组员识别不了 | 确认其模板 `owner_<姓名>.npy` 在 `models\face\` 目录且启动日志白名单里列出了他；画面中文姓名显示为 `OWNER`，日志会显示成员中文名；`--name` 不要含路径字符 |
 | 白名单里有成员一直 UNKNOWN | 该成员重新录入；光线均匀、正对镜头；不要与默认机主长相过于相似（阈值 0.40），必要时调低阈值 |
-| 机主老是认证失败 / 陌生人也能通过 | 看画面相似度：机主实测约 0.43–0.59，陌生人接近 0；在 `main.py` 微调 `FACE_AUTH_THRESHOLD`（默认 0.40）；录入时正对镜头、光线均匀、避免逆光 |
-| 安装 iVCam 后说话没反应 | 虚拟麦克风会插入设备列表导致原有索引漂移；重跑 `python device_probe.py` 确认实际麦克风索引并用 `--mic N` 指定 |
+| 机主老是认证失败 / 陌生人也能通过 | 看画面相似度：内置摄像头实测约 0.43–0.59、iVCam 手机正对镜头约 0.46–0.60，陌生人接近 0；在 `main.py` 微调 `FACE_AUTH_THRESHOLD`（默认 0.40）；录入时正对镜头、光线均匀、避免逆光 |
+| iVCam 手机画面人脸一直 `UNKNOWN` / 相似度低 | 手机画面横倒或离脸太近（只拍到局部）时相似度可能降到 0.16；把手机转到画面中头正立、距离 30–50cm、整张脸完整入镜后重试，实测可稳定在 0.46–0.60 |
+| 安装 iVCam 后说话没反应 | 虚拟麦克风会插入设备列表导致原有索引漂移；重跑 `python device_probe.py` 确认实际麦克风索引。本机手机已连接时 `MIC_INDEX=1`（e2eSoft iVCam）；手机未连接或改用电脑麦时用 `--mic 3` |
 | 控制台中文乱码 | `chcp 65001` 后再运行，或忽略（画面上的状态行本身就是 ASCII） |
 
 ## 8. 现场验收清单
@@ -325,4 +343,5 @@ python main.py
 6. 成员认证：画面人脸框绿色 `OWNER [姓名]`，日志 `[认证] 成员 张三 已通过人脸校验`（默认机主为 `[认证] 机主已通过人脸校验`）；
 7. 捏合手势 → `LED_ON`、握拳 → `LED_OFF`，均有 `ACK` 与 `STATE` 回执；
 8. 非白名单成员（未录入的人或移除所有模板）时，语音/手势被拒绝并打印 `[拒绝] 未识别到白名单成员...`，不操作 LED；
-9. 多人白名单：用 `--name` 录入的组员同样通过认证并可控制，启动日志打印白名单名单。
+9. 多人白名单：用 `--name` 录入的组员同样通过认证并可控制，启动日志打印白名单名单；
+10. 手机 iVCam 端到端：手机连接后 `CAMERA_INDEX=2`、`MIC_INDEX=1`，刷脸通过后对着手机说“开灯/关灯”能控制 ESP32 且退出复位。

@@ -48,8 +48,8 @@ python main.py             # 运行主程序
 
 - Python 3.10 / 3.11（64 位）
 - ESP32 开发板（Arduino IDE + ESP32 开发板支持，波特率 115200）
-- 手机端 DroidCam 或 Iriun Webcam（虚拟摄像头 / 麦克风）
-- 可选：VB-CABLE 虚拟声卡（把手机声音变成电脑可录音的输入设备）
+- 手机端 iVCam（推荐，电脑端 7.4.2 + 手机 App，同一 Wi-Fi；同时提供虚拟摄像头与虚拟麦克风）；DroidCam / Iriun Webcam 可作备选
+- 可选：VB-CABLE 虚拟声卡（DroidCam 等备选方案用于把手机声音变成电脑可录音的输入设备；iVCam 无需使用）
 
 ## 协作说明
 
@@ -71,10 +71,11 @@ python main.py             # 运行主程序
 | 6 | 手势控制（进阶） | 捏合开灯、握拳关灯 | ✅ 通过 | 机主认证状态下：捏合 → `[事件] 手势 pinch -> LED_ON` → `ACK:LED_ON` / `STATE:LED=1`；握拳 → `fist -> LED_OFF` → `ACK:LED_OFF` / `STATE:LED=0`；保持同一手势不重复触发 |
 | 7 | 人脸身份校验（进阶） | 机主通过后语音/手势才生效 | ✅ 通过 | `enroll_face.py` 采集本人 3 张样本；运行时实测机主余弦相似度 0.43–0.59（阈值 0.40），日志 `[认证] 机主已通过人脸校验`，随后语音「开灯/关灯」、手势控制均正常触发 |
 | 8 | 陌生人拒绝（进阶） | 未识别到机主时语音/手势被拒绝且不下发指令 | ✅ 通过 | 临时用随机特征模板模拟陌生人：画面人脸框红色 `UNKNOWN`，日志 `[拒绝] 未识别到机主，忽略手势 pinch -> LED_ON`、`[拒绝] 未识别到机主，忽略语音指令 “开灯” -> LED_ON`，控制台无任何 `LED_ON/LED_OFF` 下发 ESP32 |
+| 9 | 手机 iVCam 端到端（进阶） | 手机摄像头/麦克风作为输入，刷脸通过后手机语音控制 ESP32，退出复位 | ✅ 通过 | `device_probe.py`：摄像头 `[2] 640x480` 为 iVCam 手机画面（带水印），麦克风 `[1] 麦克风 (e2eSoft iVCam)` 录音 RMS=1427；主程序 `CAMERA_INDEX=2`、`MIC_INDEX=1` 下 `[认证] 机主已通过人脸校验（相似度 0.53）`（30 帧中 29 帧通过，0.46–0.60），手机语音「开灯/关灯/开灯」→ `LED_ON`/`LED_OFF`/`LED_ON`，`ACK`、`STATE` 正确，退出补发 `LED_OFF` |
 
 状态标记：⬜ 未执行 / ✅ 通过 / ❌ 不通过
 
-**验收环境（2026-12-18 基础项 / 2026-12-19 进阶项）**：ESP32-S3-N16R8（板载 WS2812 RGB 灯，GPIO48，走原生 USB 口 → COM4）；Python 3.11.9 / opencv 4.11.0.86 / mediapipe 0.10.21 / pyserial 3.5 / vosk（离线中文模型 `vosk-model-small-cn-0.22`）；ESP32 板包 `esp32:esp32@2.0.17`。未接外接 LED，直接用板载 RGB 灯珠作指示灯。进阶功能：手势用 MediaPipe Hands（`model_complexity=0`），身份校验用 OpenCV YuNet + SFace（模型在 `models/face/`，不入库）。语音测试使用本机麦克风阵列（安装 iVCam 后麦克风索引漂移，运行时用 `--mic 3`，索引以 `device_probe.py` 现场结果为准）。运行截图见 [docs/screenshots/demo_preview.png](docs/screenshots/demo_preview.png)。
+**验收环境（2026-12-18 基础项 / 2026-12-19 进阶项与手机联调）**：ESP32-S3-N16R8（板载 WS2812 RGB 灯，GPIO48，走原生 USB 口 → COM4）；Python 3.11.9 / opencv 4.11.0.86 / mediapipe 0.10.21 / pyserial 3.5 / vosk（离线中文模型 `vosk-model-small-cn-0.22`）；ESP32 板包 `esp32:esp32@2.0.17`。未接外接 LED，直接用板载 RGB 灯珠作指示灯。进阶功能：手势用 MediaPipe Hands（`model_complexity=0`），身份校验用 OpenCV YuNet + SFace（模型在 `models/face/`，不入库）。手机端已使用 iVCam 7.4.2 完成联调，当前 `main.py` 配置为摄像头 `[2]`（iVCam 手机画面）、麦克风 `[1]`（e2eSoft iVCam）、串口 `COM4`；改用笔记本内置设备时用 `--camera 0 --mic 3`（安装 iVCam 后麦克风阵列索引漂移为 3，索引以 `device_probe.py` 现场结果为准）。运行截图见 [docs/screenshots/demo_preview.png](docs/screenshots/demo_preview.png)。
 
 ## 文档
 
