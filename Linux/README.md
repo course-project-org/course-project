@@ -31,8 +31,8 @@ d:\Linux
 │  ├─ main.py                             主程序（顶部集中配置 + 主循环 + 身份门控）
 │  ├─ face_engine.py                      人脸检测后端（face_recognition / mediapipe 可切换）
 │  ├─ gesture_engine.py                   手势控制（MediaPipe Hands，捏合 / 握拳）
-│  ├─ face_auth.py                        人脸身份校验（OpenCV YuNet + SFace）
-│  ├─ enroll_face.py                      机主人脸录入（生成 models/face/owner.npy）
+│  ├─ face_auth.py                        人脸身份校验（OpenCV YuNet + SFace，支持多人白名单）
+│  ├─ enroll_face.py                      白名单人脸录入（owner.npy / owner_<姓名>.npy）
 │  ├─ voice_worker.py                     语音识别后台线程
 │  ├─ serial_link.py                      串口封装（按行发送 + 回执打印 + PING 握手）
 │  ├─ device_probe.py                     摄像头 / 麦克风 / 串口枚举
@@ -159,7 +159,7 @@ SERIAL_PORT: str | None = "COM5" # ESP32 串口
 
 留 `None` 时程序会自己扫描：只有一个候选就自动使用并打印提示，有多个则列出候选后退出，不会瞎猜。
 
-进阶功能相关配置也在配置区：`GESTURE_ENABLED`、`GESTURE_ACTIONS`（手势→指令映射）、`GESTURE_STABLE_FRAMES` / `GESTURE_COOLDOWN`（防抖）；`FACE_AUTH_ENABLED`、`FACE_AUTH_THRESHOLD`（相似度阈值，默认 0.40）、`FACE_AUTH_TIMEOUT`（机主离开后 3 秒内仍可控制）、`FACE_AUTH_INTERVAL`（每 N 帧校验一次，默认 3）、`FACE_AUTH_OWNER_FILE`（机主模板路径）。
+进阶功能相关配置也在配置区：`GESTURE_ENABLED`、`GESTURE_ACTIONS`（手势→指令映射）、`GESTURE_STABLE_FRAMES` / `GESTURE_COOLDOWN`（防抖）；`FACE_AUTH_ENABLED`、`FACE_AUTH_THRESHOLD`（相似度阈值，默认 0.40）、`FACE_AUTH_TIMEOUT`（机主离开后 3 秒内仍可控制）、`FACE_AUTH_INTERVAL`（每 N 帧校验一次，默认 3）、`FACE_AUTH_OWNER_DIR`（白名单模板目录，默认 `models/face`，加载其中所有 `owner_*.npy` 与 `owner.npy`）。
 
 ### 6.3 运行
 
@@ -199,8 +199,8 @@ python main.py --no-face-auth       # 关闭人脸身份校验（语音/手势�
 | --- | --- | --- | --- |
 | 手势开灯 | MediaPipe Hands 21 关键点几何判定 | 捏合（拇指+食指指尖相碰、其余三指伸直）→ `LED_ON` | 需机主认证通过；连续 3 帧稳定才触发，同一手势保持不重复，冷却 1 秒 |
 | 手势关灯 | 同上 | 握拳（四指全弯）→ `LED_OFF` | 同上 |
-| 身份校验 | OpenCV YuNet 检测 + SFace 128 维特征 | 仅当余弦相似度 ≥ `FACE_AUTH_THRESHOLD`（0.40）判为机主 | 每 3 帧校验一次降低耗时；机主离开超过 3 秒自动锁定 |
-| 陌生人拒绝 | 机主门控 | 语音/手势都不下发 ESP32，日志打印 `[拒绝] ...`，画面人脸框红色 `UNKNOWN` | 机主框为绿色 `OWNER xx.xx` |
+| 身份校验 | OpenCV YuNet 检测 + SFace 128 维特征 | 与白名单所有模板比相似度，最高者 ≥ `FACE_AUTH_THRESHOLD`（0.40）判为对应成员 | 每 3 帧校验一次降低耗时；白名单成员离开超过 3 秒自动锁定 |
+| 陌生人拒绝 | 白名单门控 | 语音/手势都不下发 ESP32，日志打印 `[拒绝] ...`，画面人脸框红色 `UNKNOWN` | 白名单成员框为绿色 `OWNER [姓名] xx.xx` |
 
 **第一步：放置模型文件（不入库，需手动下载）**
 
@@ -216,15 +216,22 @@ curl.exe -L -o models\face\face_recognition_sface_2021dec.onnx `
 
 两个文件大小应分别约 227 KB、37 MB。**注意**：这两个模型是 Git LFS 存储的，不要用 jsDelivr 或 GitHub 网页 raw 地址，否则只会下到 131 字节的 LFS 指针文件。
 
-**第二步：录入机主人脸**
+**第二步：录入白名单人脸（支持多人）**
 
 ```powershell
 .\.venv\Scripts\activate
-python enroll_face.py              # 窗口模式：正对镜头，按 SPACE 采集 3 张（按 q 取消）
-python enroll_face.py --auto 3     # 自动模式：检测到最大人脸后每隔 0.6s 自动采集 3 张
+python enroll_face.py                    # 默认机主：窗口模式，正对镜头按 SPACE 采集 3 张（q 取消）
+python enroll_face.py --auto 3           # 默认机主：自动采集 3 张，保存 models\face\owner.npy
+python enroll_face.py --auto 3 --name 张三   # 组员：保存 models\face\owner_张三.npy
+python enroll_face.py --auto 3 --name zhangsan  # 组员（英文/拼音标识）
 ```
 
-看到 `已保存机主人脸模板: models\face\owner.npy` 即完成；样本间最低相似度会打印出来供参考。换人或光线变化大时重新运行即可覆盖。
+- 每个成员各自录一次即可，`main.py` 启动时会自动加载目录下所有 `owner_*.npy` 以及默认机主 `owner.npy`，并打印白名单名单；
+- 同一成员重新录入会覆盖其同名模板；要移除某成员，删除对应 `owner_xxx.npy` 即可；
+- 姓名可写中文（日志和文件名正常），但**画面叠加只支持 ASCII**，希望画面上显示名字请用拼音/英文（如 `--name zhangsan`），中文名在画面中显示为 `OWNER 0.62`；
+- 模板文件包含人脸特征，`.gitignore` 已忽略 `models/`，不要提交或外传；每台电脑需各自录入。
+
+看到 `[OK] 已保存成员 张三 的 3 组人脸特征到 ...\owner_张三.npy` 即完成；样本间最低相似度会打印出来供参考。
 
 **第三步：运行与验证**
 
@@ -232,11 +239,11 @@ python enroll_face.py --auto 3     # 自动模式：检测到最大人脸后每�
 python main.py
 ```
 
-1. 正常面对摄像头，约 0.5 秒后日志出现 `[认证] 机主已通过人脸校验（相似度 x.xx）`，画面人脸框变绿色 `OWNER`；
+1. 正常面对摄像头，约 0.5 秒后日志出现 `[认证] 成员 张三 已通过人脸校验（相似度 x.xx）`（默认机主显示 `[认证] 机主已通过人脸校验`），画面人脸框变绿色 `OWNER [姓名]`；
 2. 做捏合手势保持 2 秒 → `[事件] 手势 pinch -> LED_ON` → `[PC -> ESP32] LED_ON` → `ACK:LED_ON`，板载灯亮绿；
 3. 张开手 1 秒后握拳 2 秒 → `[事件] 手势 fist -> LED_OFF` → `ACK:LED_OFF`，灯灭；
-4. 移开视线/陌生人出现在画面 → 日志 `[认证] 机主离开或超时，控制已锁定`，此后手势和语音都会打印 `[拒绝] 未识别到机主...` 且不下发指令；
-5. 未运行 `enroll_face.py`（没有 `owner.npy`）时，启动会提示 `未找到机主人脸数据，身份校验不生效`，不会阻塞语音/手势演示。
+4. 移开视线/陌生人出现在画面 → 日志 `[认证] 白名单成员离开或超时，控制已锁定`，此后手势和语音都会打印 `[拒绝] 未识别到白名单成员...` 且不下发指令；
+5. 未运行 `enroll_face.py`（目录里没有任何 `owner*.npy`）时，启动会提示 `未找到白名单人脸数据，身份校验不生效`，不会阻塞语音/手势演示。
 
 > 阈值调整：相似度阈值默认 `FACE_AUTH_THRESHOLD = 0.40`（SFace 官方建议 0.363），误拒多就调低到 0.36，过于宽松就调到 0.45。
 
@@ -277,7 +284,9 @@ python main.py
 | ESP32 收到指令无动作 | 外接 LED 不在 GPIO2 / 低电平点亮，改固件 `LED_PIN` / `LED_ACTIVE_LOW`；板载 WS2812 灯不亮则改 `RGB_LED_PIN` 或确认 `RGB_LED_ENABLED` |
 | 帧率低 | 调小 `FACE_DETECT_WIDTH`（如 240）；关掉预览窗口 `--no-window`；摄像头分辨率不要 4K；增大 `FACE_AUTH_INTERVAL`（如 5）或 `--no-gesture` |
 | 手势不触发 | 手要完整入镜、离镜头约 40–60cm、手心朝镜头；捏合时拇指食指指尖要相碰且其余三指伸直；保持 2 秒（连续 3 帧稳定才触发）；确认 `GESTURE_ENABLED=True` 且未加 `--no-gesture` |
-| 一直提示 `未找到机主人脸数据` | 还没录入机主，先在 `pc_app` 目录运行 `python enroll_face.py --auto 3` 生成 `models\face\owner.npy` |
+| 一直提示 `未找到白名单人脸数据` | 还没录入任何人，先在 `pc_app` 目录运行 `python enroll_face.py --auto 3`（默认机主）或加 `--name 姓名`（组员）生成 `models\face\owner*.npy` |
+| 新加入的组员识别不了 | 确认其模板 `owner_<姓名>.npy` 在 `models\face\` 目录且启动日志白名单里列出了他；画面中文姓名显示为 `OWNER`，日志会显示成员中文名；`--name` 不要含路径字符 |
+| 白名单里有成员一直 UNKNOWN | 该成员重新录入；光线均匀、正对镜头；不要与默认机主长相过于相似（阈值 0.40），必要时调低阈值 |
 | 机主老是认证失败 / 陌生人也能通过 | 看画面相似度：机主实测约 0.43–0.59，陌生人接近 0；在 `main.py` 微调 `FACE_AUTH_THRESHOLD`（默认 0.40）；录入时正对镜头、光线均匀、避免逆光 |
 | 安装 iVCam 后说话没反应 | 虚拟麦克风会插入设备列表导致原有索引漂移；重跑 `python device_probe.py` 确认实际麦克风索引并用 `--mic N` 指定 |
 | 控制台中文乱码 | `chcp 65001` 后再运行，或忽略（画面上的状态行本身就是 ASCII） |
@@ -293,6 +302,7 @@ python main.py
 
 进阶项（可选）：
 
-6. 机主认证：画面人脸框绿色 `OWNER`，日志 `[认证] 机主已通过人脸校验`；
+6. 成员认证：画面人脸框绿色 `OWNER [姓名]`，日志 `[认证] 成员 张三 已通过人脸校验`（默认机主为 `[认证] 机主已通过人脸校验`）；
 7. 捏合手势 → `LED_ON`、握拳 → `LED_OFF`，均有 `ACK` 与 `STATE` 回执；
-8. 非机主（未录入的人或遮挡 `owner.npy` 为空）时，语音/手势被拒绝并打印 `[拒绝]`，不操作 LED。
+8. 非白名单成员（未录入的人或移除所有模板）时，语音/手势被拒绝并打印 `[拒绝] 未识别到白名单成员...`，不操作 LED；
+9. 多人白名单：用 `--name` 录入的组员同样通过认证并可控制，启动日志打印白名单名单。

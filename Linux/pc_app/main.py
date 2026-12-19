@@ -67,11 +67,11 @@ GESTURE_ACTIONS = {               # 手势 -> 串口指令
 }
 
 # ---- 人脸身份校验（OpenCV YuNet + SFace）----
-FACE_AUTH_ENABLED = True          # 是否启用身份校验（开启后语音/手势指令只对机主生效）
+FACE_AUTH_ENABLED = True          # 是否启用身份校验（开启后语音/手势指令只对白名单成员生效）
 FACE_AUTH_MODEL_DIR = "models/face"
 FACE_AUTH_DETECT_MODEL = "face_detection_yunet_2023mar.onnx"
 FACE_AUTH_RECOGNIZE_MODEL = "face_recognition_sface_2021dec.onnx"
-FACE_AUTH_OWNER_FILE = "models/face/owner.npy"   # 由 enroll_face.py 生成
+FACE_AUTH_OWNER_DIR = "models/face"   # 白名单模板目录：owner_<姓名>.npy 为成员，owner.npy 为默认机主
 FACE_AUTH_THRESHOLD = 0.40        # 余弦相似度阈值（SFace 官方建议 0.363，越大越严格）
 FACE_AUTH_TIMEOUT = 3.0           # 机主人脸消失后多少秒内仍允许控制（秒）
 FACE_AUTH_INTERVAL = 3            # 每 N 帧做一次身份校验（抽帧降耗时，3 帧≈0.1s 足够及时）
@@ -300,13 +300,13 @@ def main(argv=None) -> int:
                 model_dir=FACE_AUTH_MODEL_DIR,
                 detect_model=FACE_AUTH_DETECT_MODEL,
                 recognize_model=FACE_AUTH_RECOGNIZE_MODEL,
-                owner_file=FACE_AUTH_OWNER_FILE,
+                owner_dir=FACE_AUTH_OWNER_DIR,
                 threshold=FACE_AUTH_THRESHOLD,
             )
             if face_auth_engine.owner_loaded:
                 face_auth_required = True
             else:
-                print("[i] 未找到机主人脸数据，身份校验不生效；先运行：python enroll_face.py")
+                print("[i] 未找到白名单人脸数据，身份校验不生效；先运行：python enroll_face.py")
         except FaceAuthError as exc:
             print(f"[!] 人脸身份校验不可用，已跳过：{exc}")
 
@@ -336,7 +336,9 @@ def main(argv=None) -> int:
     if face_auth_engine is None or not face_auth_required:
         print("  身份校验: 未启用（语音/手势对所有人生效）")
     else:
-        print(f"  身份校验: 开启（仅机主可控制，阈值 {FACE_AUTH_THRESHOLD:.2f}，"
+        member_names = [name if name else "默认机主" for name in face_auth_engine.member_names]
+        print(f"  身份校验: 开启（白名单 {len(member_names)} 人：{', '.join(member_names)}；"
+              f"仅白名单成员可控制，阈值 {FACE_AUTH_THRESHOLD:.2f}，"
               f"识别后 {FACE_AUTH_TIMEOUT:.1f}s 内有效）")
     print("  按 q 或 Esc 退出（不显示窗口时按 Ctrl+C）")
     print("=" * 62 + "\n")
@@ -396,10 +398,15 @@ def main(argv=None) -> int:
             if face_auth_required:
                 owner_verified = (now - last_owner_seen) <= FACE_AUTH_TIMEOUT
                 if owner_verified and not owner_was_verified:
-                    best = max((f.similarity for f in auth_faces if f.is_owner), default=0.0)
-                    print(f"[认证] 机主已通过人脸校验（相似度 {best:.2f}）")
+                    owner_face = max((f for f in auth_faces if f.is_owner),
+                                     key=lambda f: f.similarity, default=None)
+                    best = owner_face.similarity if owner_face else 0.0
+                    if owner_face and owner_face.member:
+                        print(f"[认证] 成员 {owner_face.member} 已通过人脸校验（相似度 {best:.2f}）")
+                    else:
+                        print(f"[认证] 机主已通过人脸校验（相似度 {best:.2f}）")
                 elif not owner_verified and owner_was_verified:
-                    print("[认证] 机主离开或超时，控制已锁定")
+                    print("[认证] 白名单成员离开或超时，控制已锁定")
                 owner_was_verified = owner_verified
                 if owner_verified:
                     auth_status = "OWNER"
@@ -425,7 +432,7 @@ def main(argv=None) -> int:
                             link.send(g_command)
                             last_action = f"gesture {gesture_result.name} -> {g_command}"
                         else:
-                            print(f"[拒绝] 未识别到机主，忽略手势 {gesture_result.name} -> {g_command}")
+                            print(f"[拒绝] 未识别到白名单成员，忽略手势 {gesture_result.name} -> {g_command}")
                             last_action = f"DENIED gesture {gesture_result.name}"
 
             # ---- 语音：只在这里读队列并发串口，串口访问集中在主线程 ----
@@ -441,7 +448,7 @@ def main(argv=None) -> int:
                         link.send(command)
                         last_action = f"{text} -> {command}"
                     else:
-                        print(f"[拒绝] 未识别到机主，忽略语音指令 “{text}” -> {command}")
+                        print(f"[拒绝] 未识别到白名单成员，忽略语音指令 “{text}” -> {command}")
                         last_action = f"DENIED: {text}"
                 else:
                     print(f"[事件] 语音“{text}”未匹配到指令")

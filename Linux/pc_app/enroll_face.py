@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
-"""录入机主人脸特征，保存为 models/face/owner.npy。
+"""录入白名单成员人脸特征，保存到 models/face/。
 
 用法
 ----
-    python enroll_face.py                 # 预览窗口，按空格采集 3 次（正面、稍左、稍右）
+    python enroll_face.py                 # 默认机主，保存为 models/face/owner.npy
     python enroll_face.py --auto 3        # 检测到人脸自动采集 3 张（间隔 0.6 秒）
+    python enroll_face.py --auto 3 --name 张三   # 白名单成员，保存为 owner_张三.npy
     python enroll_face.py --camera 1      # 临时指定摄像头索引
 
 按 q 或 Esc 取消退出。
@@ -26,30 +27,34 @@ from main import (
     CAMERA_INDEX,
     FACE_AUTH_DETECT_MODEL,
     FACE_AUTH_MODEL_DIR,
-    FACE_AUTH_OWNER_FILE,
+    FACE_AUTH_OWNER_DIR,
     FACE_AUTH_RECOGNIZE_MODEL,
 )
 
 WINDOW_NAME = "Enroll Face - SPACE capture / q quit"
+INVALID_NAME_CHARS = '\\/:*?"<>|'
 
 
 def parse_args(argv=None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="录入机主人脸特征（语音/手势控制前的身份注册）")
+    parser = argparse.ArgumentParser(description="录入白名单成员人脸特征（语音/手势控制前的身份注册）")
     parser.add_argument("--camera", type=int, default=CAMERA_INDEX, help="摄像头索引")
     parser.add_argument("--samples", type=int, default=3, help="按空格采集的次数，默认 3")
     parser.add_argument("--auto", type=int, default=0, help="自动模式：检到人脸自动采集指定张数")
+    parser.add_argument("--name", type=str, default=None,
+                        help="成员姓名/标识，保存为 owner_<姓名>.npy；不填则覆盖默认机主 owner.npy")
     parser.add_argument("--no-window", action="store_true", help="自动模式不显示预览窗口")
     return parser.parse_args(argv)
 
 
-def save_owner(owner_file: str, features: List[np.ndarray]) -> None:
+def save_owner(owner_file: str, features: List[np.ndarray], member: str = "") -> None:
     data = np.stack(features).astype(np.float32)
     norms = np.linalg.norm(data, axis=1, keepdims=True)
     data = data / np.maximum(norms, 1e-6)
     os.makedirs(os.path.dirname(os.path.abspath(owner_file)), exist_ok=True)
     np.save(owner_file, data)
     sims = [float(data[i] @ data[j]) for i in range(len(data)) for j in range(i + 1, len(data))]
-    print(f"[OK] 已保存 {len(data)} 组机主人脸特征到 {owner_file}")
+    who = f"成员 {member} 的" if member else "默认机主的"
+    print(f"[OK] 已保存{who} {len(data)} 组人脸特征到 {owner_file}")
     if sims:
         print(f"[i] 样本间最低相似度 {min(sims):.3f}（一般应 > 0.4，越高越稳定）")
 
@@ -59,12 +64,22 @@ def main(argv=None) -> int:
     if args.no_window and args.auto <= 0:
         print("[!] --no-window 需要配合 --auto N 使用")
         return 2
+    member = ""
+    if args.name is not None:
+        member = args.name.strip()
+        if not member:
+            print("[!] --name 不能为空")
+            return 2
+        if (any(ch in member for ch in INVALID_NAME_CHARS)
+                or member in (".", "..") or member.endswith(".")):
+            print(f"[!] --name 不能包含路径字符 {INVALID_NAME_CHARS}，也不能以 . 结尾")
+            return 2
     try:
         engine = FaceAuthEngine(
             model_dir=FACE_AUTH_MODEL_DIR,
             detect_model=FACE_AUTH_DETECT_MODEL,
             recognize_model=FACE_AUTH_RECOGNIZE_MODEL,
-            owner_file=FACE_AUTH_OWNER_FILE,
+            owner_dir=FACE_AUTH_OWNER_DIR,
         )
     except FaceAuthError as exc:
         print(f"[!] {exc}")
@@ -79,6 +94,14 @@ def main(argv=None) -> int:
     auto = args.auto > 0
     target = args.auto if auto else max(1, args.samples)
     show_window = not args.no_window
+    target_file = (
+        os.path.join(engine.owner_dir, f"owner_{member}.npy") if member else engine.owner_file
+    )
+    title_name = "".join(ch for ch in member if 32 <= ord(ch) < 127).strip()
+    if member and not title_name:
+        title_name = "member"
+    if not member:
+        title_name = "owner"
     features: List[np.ndarray] = []
     last_capture = 0.0
     last_saved_tick = 0.0
@@ -134,7 +157,7 @@ def main(argv=None) -> int:
 
             if show_window:
                 lines = [
-                    f"Face auth enrollment  samples {len(features)}/{target}",
+                    f"Enroll [{title_name}]  samples {len(features)}/{target}",
                     "Look at camera; SPACE = capture, q = quit" if not auto else "Auto capturing...",
                     f"{status_text}" if now < status_until else "",
                 ]
@@ -167,7 +190,7 @@ def main(argv=None) -> int:
     if len(features) < target:
         print("[!] 采集数量不足，未保存")
         return 1
-    save_owner(engine.owner_file, features)
+    save_owner(target_file, features, member)
     return 0
 
 

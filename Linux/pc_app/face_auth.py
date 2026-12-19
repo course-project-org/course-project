@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""人脸身份校验引擎：OpenCV YuNet 检测 + SFace 特征比对。
+"""人脸身份校验引擎：OpenCV YuNet 检测 + SFace 特征比对（支持多人白名单）。
 
 流程
 ----
 1. YuNet 检测画面中的人脸框和 5 个关键点。
 2. SFace 按关键点对齐裁剪人脸并提取 128 维特征向量。
-3. 与录入的机主特征（models/face/owner.npy）算余弦相似度；
-   大于等于阈值判定为机主（owner），否则为陌生人（unknown）。
+3. 与白名单成员模板算余弦相似度：目录下的 ``owner_<姓名>.npy`` 为各成员模板，
+   ``owner.npy`` 为默认机主模板；最高相似度大于等于阈值判定为白名单成员，
+   否则为陌生人（unknown）。
 """
 
 from __future__ import annotations
@@ -25,6 +26,12 @@ class FaceAuthError(RuntimeError):
     """人脸校验不可用（缺模型、缺 OpenCV 模块等）。"""
 
 
+def _ascii_name(name: str) -> str:
+    """画面叠加只支持 ASCII，中文/特殊字符姓名返回空串（仅日志显示中文）。"""
+    cleaned = "".join(ch for ch in (name or "") if 32 <= ord(ch) < 127).strip()
+    return cleaned
+
+
 @dataclass
 class AuthFace:
     """一帧中的一张人脸及其身份判定。"""
@@ -34,12 +41,16 @@ class AuthFace:
     right: int
     bottom: int
     score: float          # 人脸检测置信度
-    similarity: float     # 与机主特征的余弦相似度（未录入机主时为 0）
+    similarity: float     # 与白名单特征的最高余弦相似度（未录入时为 0）
     is_owner: bool
+    member: str = ""      # 命中的白名单成员名；默认机主（owner.npy）为空串
 
     @property
     def label(self) -> str:
         if self.is_owner:
+            shown = _ascii_name(self.member)
+            if shown:
+                return f"OWNER {shown} {self.similarity:.2f}"
             return f"OWNER {self.similarity:.2f}"
         return f"UNKNOWN {self.similarity:.2f}" if self.similarity > 0 else "UNKNOWN"
 
@@ -51,6 +62,18 @@ def _resolve(path: str) -> str:
     return os.path.join(BASE_DIR, path)
 
 
+def _load_template(path: str) -> Optional[np.ndarray]:
+    """读取并 L2 归一化一个模板文件，返回 (N, 128)；空/损坏返回 None。"""
+    data = np.load(path).astype(np.float32)
+    if data.ndim == 1:
+        data = data.reshape(1, -1)
+    if data.ndim != 2 or data.shape[1] != 128:
+        raise ValueError(f"特征维度不是 128：{data.shape}")
+    norms = np.linalg.norm(data, axis=1, keepdims=True)
+    data = data / np.maximum(norms, 1e-6)
+    return data if data.size else None
+
+
 class FaceAuthEngine:
     """OpenCV YuNet + SFace 人脸身份校验。"""
 
@@ -59,7 +82,7 @@ class FaceAuthEngine:
         model_dir: str = "models/face",
         detect_model: str = "face_detection_yunet_2023mar.onnx",
         recognize_model: str = "face_recognition_sface_2021dec.onnx",
-        owner_file: str = "models/face/owner.npy",
+        owner_dir: str = "models/face",
         threshold: float = 0.40,
         score_threshold: float = 0.6,
     ) -> None:
@@ -94,7 +117,8 @@ class FaceAuthEngine:
 
         self.threshold = float(threshold)
         self.score_threshold = float(score_threshold)
-        self.owner_file = _resolve(owner_file)
+        self.owner_dir = _resolve(owner_dir)
+        self.owner_file = os.path.join(self.owner_dir, "owner.npy")  # 默认机主模板
 
         self._detector = cv2.FaceDetectorYN.create(
             self.detect_model_path, "", (320, 320), self.score_threshold, 0.3, 5000
@@ -102,17 +126,41 @@ class FaceAuthEngine:
         self._recognizer = cv2.FaceRecognizerSF.create(self.recognize_model_path, "")
 
         self._owner_features: Optional[np.ndarray] = None
+        self._feature_names: List[str] = []
+        self._members: List[Tuple[str, int]] = []  # (成员名, 样本数)
+        self._load_templates()
+
+    def _load_templates(self) -> None:
+        """加载 owner.npy（默认机主）与 owner_<姓名>.npy（白名单成员）。"""
+        entries: List[Tuple[str, str]] = []
         if os.path.isfile(self.owner_file):
+            entries.append(("", self.owner_file))
+        try:
+            for filename in sorted(os.listdir(self.owner_dir)):
+                if not (filename.startswith("owner_") and filename.endswith(".npy")):
+                    continue
+                name = filename[len("owner_"):-len(".npy")]
+                if name:
+                    entries.append((name, os.path.join(self.owner_dir, filename)))
+        except OSError:
+            pass
+
+        blocks: List[np.ndarray] = []
+        names: List[str] = []
+        for name, path in entries:
             try:
-                data = np.load(self.owner_file).astype(np.float32)
-                if data.ndim == 1:
-                    data = data.reshape(1, -1)
-                norms = np.linalg.norm(data, axis=1, keepdims=True)
-                data = data / np.maximum(norms, 1e-6)
-                if data.size:
-                    self._owner_features = data
+                data = _load_template(path)
             except Exception as exc:
-                print(f"[人脸校验] 读取机主特征失败（忽略）: {exc}")
+                print(f"[人脸校验] 读取模板失败（忽略 {os.path.basename(path)}）: {exc}")
+                continue
+            if data is None:
+                continue
+            blocks.append(data)
+            names.extend([name] * len(data))
+            self._members.append((name, len(data)))
+        if blocks:
+            self._owner_features = np.vstack(blocks)
+            self._feature_names = names
 
     # ------------------------------------------------------------------
     # 底层检测 / 特征
@@ -145,12 +193,26 @@ class FaceAuthEngine:
     def owner_file_exists(self) -> bool:
         return os.path.isfile(self.owner_file)
 
-    def similarity(self, feat: np.ndarray) -> float:
-        """特征与已录入机主特征的最高余弦相似度。"""
+    @property
+    def member_names(self) -> List[str]:
+        """白名单成员名列表（默认机主用空串表示）。"""
+        return [name for name, _ in self._members]
+
+    @property
+    def member_count(self) -> int:
+        return len(self._members)
+
+    def match(self, feat: np.ndarray) -> Tuple[str, float]:
+        """返回最相似白名单成员名与余弦相似度；未录入返回 ("", 0.0)。"""
         if not self.owner_loaded:
-            return 0.0
+            return "", 0.0
         sims = self._owner_features @ feat
-        return float(np.max(sims))
+        index = int(np.argmax(sims))
+        return self._feature_names[index], float(sims[index])
+
+    def similarity(self, feat: np.ndarray) -> float:
+        """特征与已录入白名单特征的最高余弦相似度。"""
+        return self.match(feat)[1]
 
     # ------------------------------------------------------------------
     # 对外接口
@@ -163,13 +225,15 @@ class FaceAuthEngine:
             score = float(row[14]) if len(row) > 14 else 0.0
             sim = 0.0
             is_owner = False
+            member = ""
             try:
                 if self.owner_loaded:
-                    sim = self.similarity(self.feature(frame, row))
+                    member, sim = self.match(self.feature(frame, row))
                     is_owner = sim >= self.threshold
             except Exception as exc:
                 print(f"[人脸校验] 特征提取失败: {exc}")
-            results.append(AuthFace(x, y, x + w, y + h, score, sim, is_owner))
+            results.append(AuthFace(x, y, x + w, y + h, score, sim, is_owner,
+                                    member if is_owner else ""))
         results.sort(key=lambda f: (f.right - f.left) * (f.bottom - f.top), reverse=True)
         return results
 

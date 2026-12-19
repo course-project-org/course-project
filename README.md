@@ -22,8 +22,8 @@ course-project/
         ├── main.py               主程序（配置区 + 主循环 + 身份门控）
         ├── face_engine.py        人脸检测（mediapipe / face_recognition）
         ├── gesture_engine.py     手势控制（MediaPipe Hands：捏合开灯 / 握拳关灯）
-        ├── face_auth.py          人脸身份校验（OpenCV YuNet + SFace）
-        ├── enroll_face.py        机主人脸录入脚本（生成 models/face/owner.npy）
+        ├── face_auth.py          人脸身份校验（OpenCV YuNet + SFace，多人白名单）
+        ├── enroll_face.py        白名单人脸录入脚本（owner.npy / owner_<姓名>.npy）
         ├── voice_worker.py       语音识别后台线程
         ├── serial_link.py        串口通信封装
         ├── device_probe.py       摄像头 / 麦克风 / 串口探测
