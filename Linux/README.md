@@ -9,7 +9,7 @@
   ├─ 虚拟摄像头 ──> OpenCV 读帧 ──┬─> 人脸检测 ──> FACE / FACE_LOST ──────────┐
   │                               ├─> 手势识别（MediaPipe Hands）── pinch/fist ─┤
   │                               └─> 身份校验（YuNet + SFace）── 机主门控 ─────┤
-  └─ 麦克风 ──> VB-CABLE 虚拟声卡 ──> 后台语音线程 ──> 关键词匹配 ──（需机主）──┤
+  └─ 麦克风 ──> iVCam 虚拟麦克风（或 VB-CABLE）──> 后台语音线程 ──> 关键词匹配 ──（需机主）──┤
                                                                                 │
                                                               pyserial 按行发送 (USB)
                                                                                 v
@@ -99,21 +99,7 @@ cd d:\Linux\pc_app
 python device_probe.py --snapshot
 ```
 
-输出示例：
-
-```
-== 摄像头扫描（索引 0..5，后端=dshow）==
-  [0] 可用  1280x720            <- 笔记本内置
-  [1] 可用  1920x1080           <- 手机虚拟摄像头
-== 麦克风扫描（speech_recognition 索引）==
-  [0] 麦克风阵列 (Realtek)
-  [1] CABLE Output (VB-Audio Virtual Cable)   <- VB-CABLE 虚拟声卡
-== 串口扫描 ==
-  COM5     Silicon Labs CP210x USB to UART Bridge (COM5)
-           hwid=USB VID:PID=10C4:EA60 ...
-```
-
-本机手机 iVCam 已连接时的实测扫描结果：
+输出示例（本机手机 iVCam 已连接时实测）：
 
 ```
 == 摄像头扫描（索引 0..5，后端=dshow）==
