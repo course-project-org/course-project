@@ -9,6 +9,9 @@
  *   LED_ON              点亮 LED（保持常亮）
  *   LED_OFF             熄灭 LED
  *   BLINK [n]           闪烁 n 次（默认 3 次，1~20）
+ *   BEEP [n]            蜂鸣器短响 n 声（默认 1 次，1~20）
+ *   ALARM               蜂鸣器间歇报警（持续，直到 MUTE / BEEP 或断电）
+ *   MUTE                停止蜂鸣器（取消报警和剩余短响）
  *   FACE                电脑端检测到人脸：闪 1 下示意（结束后恢复原常亮状态）
  *   FACE_LOST           电脑端人脸消失：仅回执，不改变 LED
  *   STATUS              回报当前状态
@@ -17,10 +20,11 @@
  * ESP32 -> PC 回执：
  *   ACK:<指令>[:附加]   指令执行成功
  *   ERR:<原因>[:指令]   指令无法识别或参数非法
- *   STATE:LED=0|1,BLINK=<剩余次数>,UPTIME=<秒>
+ *   STATE:LED=0|1,BLINK=<剩余次数>,BEEP=0|1,UPTIME=<秒>
  *   PONG
  * ---------------------------------------------------------------------------
- * 闪烁用状态机实现，loop() 里不做 delay，保证接收串口不卡顿。
+ * 闪烁和蜂鸣器都用状态机实现，loop() 里不做 delay，保证接收串口不卡顿。
+ * BEEP/ALARM/MUTE 仅操作蜂鸣器，不改动 LED 状态。
  */
 
 #include <Arduino.h>
@@ -35,6 +39,14 @@ static const uint8_t RGB_LED_PIN = 48;         // ESP32-S3 DevKit 板载 RGB 灯
 static const uint8_t RGB_ON_R = 0;             // 点亮颜色（0~255）：绿色
 static const uint8_t RGB_ON_G = 64;
 static const uint8_t RGB_ON_B = 0;
+// 有源蜂鸣器（接信号脚；三极管驱动模块按实际选择有效电平）
+static const bool BUZZER_ENABLED = true;       // 没接蜂鸣器可改成 false（仍回执，只是不动引脚）
+static const uint8_t BUZZER_PIN = 4;           // 避开 GPIO48(板载RGB)、GPIO19/20(原生USB)、GPIO2(LED)
+static const bool BUZZER_ACTIVE_LOW = true;    // HW-508 等低电平触发模块为 true；高电平触发模块改 false
+static const uint16_t BEEP_ON_MS = 80;         // 短响：响 / 间隔 各持续时长
+static const uint16_t BEEP_OFF_MS = 80;
+static const uint16_t ALARM_ON_MS = 250;       // 报警：响 / 停交替时长
+static const uint16_t ALARM_OFF_MS = 250;
 static const uint32_t SERIAL_BAUD = 115200;    // 必须与电脑端 BAUD_RATE 一致
 static const uint16_t BLINK_ON_MS = 120;       // 闪烁：亮 / 灭 各持续时长
 static const uint16_t BLINK_OFF_MS = 120;
@@ -51,6 +63,12 @@ uint8_t blinkLeft = 0;          // 剩余闪烁次数
 bool blinkLit = false;          // 当前是否处于“亮”的半周期
 uint32_t blinkStamp = 0;        // 上一个半周期的起始时间
 
+bool alarmActive = false;       // 是否处于持续报警模式
+bool alarmLit = false;          // 报警当前是否处于“响”的半周期
+uint8_t beepLeft = 0;           // 短响剩余次数
+bool beepLit = false;           // 短响当前是否处于“响”的半周期
+uint32_t buzzerStamp = 0;       // 蜂鸣器上一个半周期的起始时间
+
 void ledWrite(bool on) {
   ledPinLevel = on;
   digitalWrite(LED_PIN, LED_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
@@ -64,11 +82,17 @@ void ledWrite(bool on) {
   }
 }
 
+bool buzzerActive() {
+  return alarmActive || beepLeft > 0;
+}
+
 void printState() {
   Serial.print(F("STATE:LED="));
   Serial.print(desiredLedOn ? 1 : 0);
   Serial.print(F(",BLINK="));
   Serial.print(blinkLeft);
+  Serial.print(F(",BEEP="));
+  Serial.print(buzzerActive() ? 1 : 0);
   Serial.print(F(",UPTIME="));
   Serial.println(millis() / 1000UL);
 }
@@ -134,6 +158,91 @@ void serviceBlink() {
       blinkLit = true;
       ledWrite(true);
       blinkStamp = now;
+    }
+  }
+}
+
+// ---- 蜂鸣器：同样用非阻塞状态机 ----
+void buzzerWrite(bool on) {
+  if (!BUZZER_ENABLED) {
+    return;
+  }
+  digitalWrite(BUZZER_PIN, BUZZER_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+}
+
+// 停止蜂鸣器，同时取消报警与剩余短响
+void muteBuzzer() {
+  alarmActive = false;
+  alarmLit = false;
+  beepLeft = 0;
+  beepLit = false;
+  buzzerWrite(false);
+}
+
+// 短响 n 声；进入短响会抢占报警（例如认证通过时压掉陌生人报警）
+void startBeep(uint8_t times) {
+  alarmActive = false;
+  alarmLit = false;
+  if (times == 0) {
+    beepLeft = 0;
+    beepLit = false;
+    buzzerWrite(false);
+    return;
+  }
+  beepLeft = times;
+  beepLit = true;
+  buzzerWrite(true);
+  buzzerStamp = millis();
+}
+
+// 持续间歇报警；抢占短响
+void startAlarm() {
+  beepLeft = 0;
+  beepLit = false;
+  alarmActive = true;
+  alarmLit = true;
+  buzzerWrite(true);
+  buzzerStamp = millis();
+}
+
+void serviceBuzzer() {
+  uint32_t now = millis();
+  if (alarmActive) {
+    if (alarmLit) {
+      if (now - buzzerStamp >= ALARM_ON_MS) {
+        alarmLit = false;
+        buzzerWrite(false);
+        buzzerStamp = now;
+      }
+    } else {
+      if (now - buzzerStamp >= ALARM_OFF_MS) {
+        alarmLit = true;
+        buzzerWrite(true);
+        buzzerStamp = now;
+      }
+    }
+    return;
+  }
+  if (beepLeft == 0) {
+    return;
+  }
+  if (beepLit) {
+    if (now - buzzerStamp >= BEEP_ON_MS) {
+      beepLit = false;
+      buzzerWrite(false);
+      buzzerStamp = now;
+    }
+  } else {
+    if (now - buzzerStamp >= BEEP_OFF_MS) {
+      beepLeft--;
+      if (beepLeft == 0) {
+        beepLit = false;
+        buzzerWrite(false);
+        return;
+      }
+      beepLit = true;
+      buzzerWrite(true);
+      buzzerStamp = now;
     }
   }
 }
@@ -204,6 +313,40 @@ void processLine(char *line) {
     return;
   }
 
+  if (strcmp(upper, "BEEP") == 0) {
+    long times = (*rawArg != '\0') ? atol(rawArg) : 1;
+    if (times < 1) {
+      times = 1;
+    }
+    if (times > 20) {
+      times = 20;
+    }
+    startBeep((uint8_t)times);
+    if (*rawArg != '\0') {
+      char buf[8];
+      snprintf(buf, sizeof(buf), "%ld", times);
+      ack("BEEP", buf);
+    } else {
+      ack("BEEP");
+    }
+    printState();
+    return;
+  }
+
+  if (strcmp(upper, "ALARM") == 0) {
+    startAlarm();
+    ack("ALARM");
+    printState();
+    return;
+  }
+
+  if (strcmp(upper, "MUTE") == 0) {
+    muteBuzzer();
+    ack("MUTE");
+    printState();
+    return;
+  }
+
   if (strcmp(upper, "FACE") == 0) {
     ack("FACE");
     startBlink(1);          // 闪一下表示检测到人脸，结束后恢复常亮状态
@@ -232,6 +375,10 @@ void processLine(char *line) {
 void setup() {
   pinMode(LED_PIN, OUTPUT);
   ledWrite(false);
+  if (BUZZER_ENABLED) {
+    pinMode(BUZZER_PIN, OUTPUT);
+  }
+  muteBuzzer();
   Serial.begin(SERIAL_BAUD);
   Serial.setTimeout(50);
   delay(300);
@@ -240,12 +387,13 @@ void setup() {
   Serial.println(F("ESP32 serial controller ready (vision+voice v1)"));
   Serial.print(F("BAUD="));
   Serial.println(SERIAL_BAUD);
-  Serial.println(F("CMD> PING | LED_ON | LED_OFF | BLINK [n] | FACE | FACE_LOST | STATUS | ECHO <text>"));
+  Serial.println(F("CMD> PING | LED_ON | LED_OFF | BLINK [n] | BEEP [n] | ALARM | MUTE | FACE | FACE_LOST | STATUS | ECHO <text>"));
   printState();
 }
 
 void loop() {
   serviceBlink();
+  serviceBuzzer();
 
   while (Serial.available() > 0) {
     char ch = (char)Serial.read();

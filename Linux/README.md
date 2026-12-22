@@ -13,12 +13,14 @@
                                                                                 │
                                                               pyserial 按行发送 (USB)
                                                                                 v
-                                              ESP32 @115200：LED_ON / LED_OFF / BLINK / FACE ...
+                                        ESP32 @115200：LED_ON / LED_OFF / BLINK / BEEP / ALARM / MUTE / FACE ...
                                                                                 │
-                                                     串口回执 ACK/STATE/ERR
+                                              串口回执 ACK/STATE/ERR；驱动 LED 与有源蜂鸣器
 ```
 
 > 进阶功能：只有画面中识别到**已录入的机主**时，语音指令与手势指令才会下发给 ESP32；否则日志打印 `[拒绝]`，指令被忽略。
+
+> 蜂鸣器联动：白名单成员认证通过 → `BEEP`（短响 1 声）；离开/锁定 → `BEEP:2`；陌生人持续出现 ≥ 1 秒 → `ALARM` 持续报警；机主握拳/语音“静音”/退出程序 → `MUTE` 停止。
 
 > 手机热点必须是 **2.4GHz**：ESP32 只支持 2.4GHz（本实验里 ESP32 走 USB 串口，热点只为手机 App 与电脑同网段服务；Iriun/DroidCam 的 WiFi 模式需要电脑与手机在同一局域网）。
 
@@ -126,7 +128,8 @@ python device_probe.py --snapshot
 3. 打开串口监视器，波特率 **115200**，看到 `ESP32 serial controller ready` 即正常。
 
 固件同时驱动外接 LED（GPIO2 输出）和板载 WS2812 RGB 灯珠（ESP32-S3-N16R8 为 GPIO48，用 core 自带的 `neopixelWrite()`，`LED_ON` 时亮绿光），无需外接 LED 与电阻即可演示。
-引脚或配色不同时改固件顶部常量：
+外接有源蜂鸣器模块接 GPIO4（`VCC→3V3`、`GND→GND`、`I/O→GPIO4`，默认按 HW-508 等低电平触发模块配置），无需外接 LED 也能听到提示音。
+引脚、配色或触发电平不同时改固件顶部常量：
 
 ```cpp
 static const uint8_t LED_PIN = 2;           // 外接 LED 引脚（可选）
@@ -134,6 +137,14 @@ static const bool LED_ACTIVE_LOW = false;   // 低电平点亮改为 true
 static const bool RGB_LED_ENABLED = true;   // 板载 WS2812 开关
 static const uint8_t RGB_LED_PIN = 48;      // 板载 RGB 引脚（S3 常见 48/38）
 static const uint8_t RGB_ON_R = 0, RGB_ON_G = 64, RGB_ON_B = 0;  // 点亮颜色（绿）
+// 有源蜂鸣器（接 GPIO4；高电平触发模块把 BUZZER_ACTIVE_LOW 改 false）
+static const bool BUZZER_ENABLED = true;        // 没接蜂鸣器可改 false（仍回执，只是不动引脚）
+static const uint8_t BUZZER_PIN = 4;            // 蜂鸣器信号脚
+static const bool BUZZER_ACTIVE_LOW = true;     // HW-508 等低电平触发模块为 true
+static const uint16_t BEEP_ON_MS = 80;          // 短响：响 / 间隔各 80ms
+static const uint16_t BEEP_OFF_MS = 80;
+static const uint16_t ALARM_ON_MS = 250;        // 报警：响 / 停各 250ms
+static const uint16_t ALARM_OFF_MS = 250;
 ```
 
 **ESP32-S3 原生 USB 口烧录**：如果板子通过原生 USB 口（设备管理器显示 `USB 串行设备`，VID:PID=303A:1001）连接，Arduino IDE 上传时 esptool 可能在 `Changing baud rate` 后掉线；把 Upload Speed 降到 115200，或用 `esptool --no-stub` 写入即可：
@@ -162,6 +173,8 @@ SERIAL_PORT: str | None = "COM4" # ESP32 串口
 
 进阶功能相关配置也在配置区：`GESTURE_ENABLED`、`GESTURE_ACTIONS`（手势→指令映射）、`GESTURE_STABLE_FRAMES` / `GESTURE_COOLDOWN`（防抖）；`FACE_AUTH_ENABLED`、`FACE_AUTH_THRESHOLD`（相似度阈值，默认 0.40）、`FACE_AUTH_TIMEOUT`（机主离开后 3 秒内仍可控制）、`FACE_AUTH_INTERVAL`（每 N 帧校验一次，默认 3）、`FACE_AUTH_OWNER_DIR`（白名单模板目录，默认 `models/face`，加载其中所有 `owner_*.npy` 与 `owner.npy`）。
 
+蜂鸣器相关配置：`BUZZER_ENABLED`（自动联动开关，False 时不发认证/锁定/陌生人/手势附加/退出静音指令；语音“报警/静音”仍可手动下发）、`BEEP_ON_AUTH`（认证通过短响 1 声）、`BEEP_ON_LOCK`（机主离开/锁定短响 2 声）、`ALARM_ON_STRANGER`（陌生人自动报警）、`STRANGER_ALARM_DELAY`（陌生人持续出现多少秒才报警，默认 1.0）；`GESTURE_EXTRA_COMMANDS` 默认 `{"fist": ("MUTE",)}`，机主握拳关灯的同时停止蜂鸣器。
+
 ### 6.3 运行
 
 ```powershell
@@ -189,11 +202,32 @@ python main.py --no-face-auth       # 关闭人脸身份校验（语音/手势�
 | 开灯 / 打开灯 / 亮灯 / turn on | `LED_ON` | LED 常亮 |
 | 关灯 / 关闭灯 / 灭灯 / turn off | `LED_OFF` | LED 熄灭 |
 | 闪烁 / 闪一下 / blink | `BLINK` | 闪 3 次 |
-| 状态 / status | `STATUS` | 回执 `STATE:LED=..,UPTIME=..` |
+| 状态 / status | `STATUS` | 回执 `STATE:LED=..,BEEP=..,UPTIME=..` |
+| 报警 / 警报 / 拉响警报 | `ALARM` | 蜂鸣器持续间歇报警（需机主） |
+| 静音 / 停止报警 / 关闭报警 / 取消报警 / 报警停止 | `MUTE` | 立即停止蜂鸣器（需机主） |
 
 人脸事件：出现 → `FACE`（ESP32 闪 1 下），消失 1 秒后 → `FACE_LOST`（仅回执）。
 
-### 6.5 手势控制与人脸身份校验（进阶）
+### 6.5 蜂鸣器联动（进阶）
+
+**硬件接线**：有源蜂鸣器模块 `VCC→3V3`、`GND→GND`、`I/O→GPIO4`（HW-508 等低电平触发；若模块是高电平触发，把固件 `BUZZER_ACTIVE_LOW` 改成 `false`）。
+
+| 触发事件 | 串口指令 | ESP32 动作 |
+| --- | --- | --- |
+| 白名单成员人脸认证通过（从锁定恢复） | `BEEP` | 短响 1 声（响 80ms / 停 80ms） |
+| 白名单成员离开画面或超过 3 秒未再识别，自动锁定 | `BEEP:2` | 短响 2 声 |
+| 画面出现陌生人（`UNKNOWN`）且持续 ≥ `STRANGER_ALARM_DELAY`（默认 1 秒） | `ALARM` | 每 250ms 响/停交替，持续报警直到 `MUTE` 或新 `BEEP` |
+| 机主做握拳手势 | `LED_OFF` + `MUTE` | 关灯并静音 |
+| 机主说“报警” / “静音” | `ALARM` / `MUTE` | 手动拉响 / 停止报警 |
+| 按 `q` / `Esc` / `Ctrl+C` 退出程序 | `LED_OFF` + `MUTE` | 熄灭 LED 并停止蜂鸣器 |
+
+说明：
+- 陌生人报警在同一段连续 `UNKNOWN` 画面中只触发一次；画面无人后再次出现会重新计时并再次触发；报警持续到机主认证通过（`BEEP` 抢占）或静音（`MUTE`）；
+- 认证通过的 `BEEP` 会抢占正在进行的 `ALARM`（机主回来时报警自动停止并短响一声）；
+- 蜂鸣器指令只操作蜂鸣器，不改变 LED 状态；
+- 没接蜂鸣器时把电脑端 `BUZZER_ENABLED = False` 即可不发蜂鸣器指令；只改固件 `BUZZER_ENABLED = false` 则仍回执但不动引脚。
+
+### 6.6 手势控制与人脸身份校验（进阶）
 
 **功能说明**
 
@@ -269,13 +303,16 @@ python main.py
 
 > 阈值调整：相似度阈值默认 `FACE_AUTH_THRESHOLD = 0.40`（SFace 官方建议 0.363），误拒多就调低到 0.36，过于宽松就调到 0.45。
 
-### 6.6 串口协议
+### 6.7 串口协议
 
 | PC → ESP32 | 说明 |
 | --- | --- |
 | `PING` | 链路自检，回复 `PONG` |
 | `LED_ON` / `LED_OFF` | 常亮 / 熄灭 |
 | `BLINK [n]` | 闪 n 次（默认 3） |
+| `BEEP [n]` | 蜂鸣器短响 n 声（默认 1，范围 1~20，超出自动截断） |
+| `ALARM` | 蜂鸣器持续间歇报警（直到 `MUTE` 或新的 `BEEP`/`ALARM`） |
+| `MUTE` | 停止蜂鸣器，取消报警与剩余短响 |
 | `FACE` / `FACE_LOST` | 人脸事件 |
 | `STATUS` | 回报状态 |
 | `ECHO <文本>` | 原样回显（链路自检） |
@@ -284,7 +321,7 @@ python main.py
 | --- | --- |
 | `ACK:<指令>[:附加]` | 执行成功 |
 | `ERR:<原因>[:指令]` | 无法识别 / 参数非法 |
-| `STATE:LED=0\|1,BLINK=<n>,UPTIME=<秒>` | 状态回报 |
+| `STATE:LED=0\|1,BLINK=<n>,BEEP=0\|1,UPTIME=<秒>` | 状态回报（`BEEP=1` 表示蜂鸣器正在短响或报警中） |
 
 报文为 ASCII、`\n` 结尾，115200 8N1；PC 端会自动去掉 `\r`。
 
@@ -305,6 +342,8 @@ python main.py
 | `打开串口 COMx 失败: Access is denied` | Arduino 串口监视器/其他程序占着串口，先关掉 |
 | 串口打开但一直 `未收到 PONG` | 固件没烧录；波特率不是 115200；选到了别的串口设备（蓝牙/虚拟串口） |
 | ESP32 收到指令无动作 | 外接 LED 不在 GPIO2 / 低电平点亮，改固件 `LED_PIN` / `LED_ACTIVE_LOW`；板载 WS2812 灯不亮则改 `RGB_LED_PIN` 或确认 `RGB_LED_ENABLED` |
+| 蜂鸣器完全不响 | 确认接线 `VCC→3V3`、`GND→GND`、`I/O→GPIO4`；低电平触发模块保持 `BUZZER_ACTIVE_LOW = true`（高电平触发改 `false`）；确认固件和 `main.py` 的 `BUZZER_ENABLED` 都为开启；串口发 `BEEP` 应回 `ACK:BEEP` 且 `STATE` 中 `BEEP=1` |
+| 陌生人画面一直报警 | 机主握拳或说“静音”发 `MUTE`，程序退出也会自动静音；不想自动报警可把 `ALARM_ON_STRANGER` 改为 `False` 或调大 `STRANGER_ALARM_DELAY` |
 | 帧率低 | 调小 `FACE_DETECT_WIDTH`（如 240）；关掉预览窗口 `--no-window`；摄像头分辨率不要 4K；增大 `FACE_AUTH_INTERVAL`（如 5）或 `--no-gesture` |
 | 手势不触发 | 手要完整入镜、离镜头约 40–60cm、手心朝镜头；捏合时拇指食指指尖要相碰且其余三指伸直；保持 2 秒（连续 3 帧稳定才触发）；确认 `GESTURE_ENABLED=True` 且未加 `--no-gesture` |
 | 一直提示 `未找到白名单人脸数据` | 还没录入任何人，先在 `pc_app` 目录运行 `python enroll_face.py --auto 3`（默认机主）或加 `--name 姓名`（组员）生成 `models\face\owner*.npy` |
@@ -331,3 +370,6 @@ python main.py
 8. 非白名单成员（未录入的人或移除所有模板）时，语音/手势被拒绝并打印 `[拒绝] 未识别到白名单成员...`，不操作 LED；
 9. 多人白名单：用 `--name` 录入的组员同样通过认证并可控制，启动日志打印白名单名单；
 10. 手机 iVCam 端到端：手机连接后 `CAMERA_INDEX=2`、`MIC_INDEX=1`，刷脸通过后对着手机说“开灯/关灯”能控制 ESP32 且退出复位。
+11. 蜂鸣器串口自测：发 `BEEP` 回 `ACK:BEEP` 且 `STATE` 显示 `BEEP=1`，随后自动回到 `BEEP=0`；发 `ALARM` 后 `BEEP=1` 持续；发 `MUTE` 后立即 `BEEP=0`，且 LED 状态不受影响；
+12. 机主刷脸通过听到短响 1 声，离开/超时锁定后短响 2 声；
+13. 陌生人持续出现在画面约 1 秒后蜂鸣器报警，机主握拳/说“静音”/退出程序后报警停止。

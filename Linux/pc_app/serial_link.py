@@ -2,7 +2,8 @@
 """串口连接封装：按行发指令、后台读取 ESP32 回执。
 
 约定的报文格式（ASCII，\n 结尾）：
-    PC -> ESP32 : LED_ON\n / LED_OFF\n / BLINK\n / FACE\n / FACE_LOST\n / STATUS\n / PING\n
+    PC -> ESP32 : LED_ON\n / LED_OFF\n / BLINK[:n]\n / BEEP[:n]\n / ALARM\n / MUTE\n /
+                  FACE\n / FACE_LOST\n / STATUS\n / PING\n
     ESP32 -> PC : ACK:<指令>[:附加]\n / ERR:<原因>[:指令]\n / STATE:...\n / PONG\n
 """
 

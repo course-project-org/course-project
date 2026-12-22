@@ -6,7 +6,7 @@
 
 | 项目 | 目录 | 说明 |
 | --- | --- | --- |
-| ESP32 + PC 人脸/语音联动 | [`Linux/`](Linux/) | 手机当摄像头和麦克风，Python 做人脸检测与语音指令识别，经 USB 串口控制 ESP32 的 LED |
+| ESP32 + PC 人脸/语音联动 | [`Linux/`](Linux/) | 手机当摄像头和麦克风，Python 做人脸检测与语音指令识别，经 USB 串口控制 ESP32 的 LED 与蜂鸣器 |
 
 ## 目录结构
 
@@ -17,9 +17,9 @@ course-project/
     ├── README.md                 部署说明（步骤 / 故障排查 / 验收清单）
     ├── esp32/
     │   └── esp32_serial_controller/
-    │       └── esp32_serial_controller.ino    ESP32 固件
+    │       └── esp32_serial_controller.ino    ESP32 固件（串口控制 LED/RGB/蜂鸣器）
     └── pc_app/
-        ├── main.py               主程序（配置区 + 主循环 + 身份门控）
+        ├── main.py               主程序（配置区 + 主循环 + 身份门控 + 蜂鸣器联动）
         ├── face_engine.py        人脸检测（mediapipe / face_recognition）
         ├── gesture_engine.py     手势控制（MediaPipe Hands：捏合开灯 / 握拳关灯）
         ├── face_auth.py          人脸身份校验（OpenCV YuNet + SFace，多人白名单）
@@ -48,6 +48,7 @@ python main.py             # 运行主程序
 
 - Python 3.10 / 3.11（64 位）
 - ESP32 开发板（Arduino IDE + ESP32 开发板支持，波特率 115200）
+- 可选：有源蜂鸣器模块（`VCC→3V3`、`GND→GND`、`I/O→GPIO4`，默认按低电平触发配置）
 - 手机端 iVCam（推荐，电脑端 7.4.2 + 手机 App，同一 Wi-Fi；同时提供虚拟摄像头与虚拟麦克风）；DroidCam / Iriun Webcam 可作备选
 - 可选：VB-CABLE 虚拟声卡（DroidCam 等备选方案用于把手机声音变成电脑可录音的输入设备；iVCam 无需使用）
 
@@ -73,9 +74,12 @@ python main.py             # 运行主程序
 | 8 | 陌生人拒绝（进阶） | 未识别到机主时语音/手势被拒绝且不下发指令 | ✅ 通过 | 临时用随机特征模板模拟陌生人：画面人脸框红色 `UNKNOWN`，日志 `[拒绝] 未识别到机主，忽略手势 pinch -> LED_ON`、`[拒绝] 未识别到机主，忽略语音指令 “开灯” -> LED_ON`，控制台无任何 `LED_ON/LED_OFF` 下发 ESP32 |
 | 9 | 手机 iVCam 端到端（进阶） | 手机摄像头/麦克风作为输入，刷脸通过后手机语音控制 ESP32，退出复位 | ✅ 通过 | `device_probe.py`：摄像头 `[2] 640x480` 为 iVCam 手机画面（带水印），麦克风 `[1] 麦克风 (e2eSoft iVCam)` 录音 RMS=1427；主程序 `CAMERA_INDEX=2`、`MIC_INDEX=1` 下 `[认证] 机主已通过人脸校验（相似度 0.53）`（30 帧中 29 帧通过，0.46–0.60），手机语音「开灯/关灯/开灯」→ `LED_ON`/`LED_OFF`/`LED_ON`，`ACK`、`STATE` 正确，退出补发 `LED_OFF` |
 
+| 10 | 蜂鸣器串口协议（固件） | `BEEP`/`BEEP n`/`ALARM`/`MUTE` 回 `ACK`，`STATE` 中 `BEEP` 正确切换且不影响 LED | ✅ 通过 | 2026-12-22 烧录含蜂鸣器的新固件后 COM4 实测：`BEEP` → `ACK:BEEP`、`STATE` 显示 `BEEP=1` 随后自动回到 `BEEP=0`；`BEEP:2` → `ACK:BEEP:2`；`BEEP:99` 截断为 `ACK:BEEP:20`；`ALARM` 后 `BEEP=1` 持续；`MUTE` → `ACK:MUTE`、`BEEP=0`；测试期间 `LED=1` 保持不变 |
+| 11 | 蜂鸣器语音与自动联动 | 语音“报警/静音”可控；刷脸通过短响 1 声、锁定短响 2 声；陌生人持续约 1 秒报警；握拳/退出静音 | ⬜ 待现场验证 | 语音关键词映射已离线验证（报警/拉响警报 → `ALARM`，静音/停止报警 → `MUTE`）；`main.py` 联动逻辑与蜂鸣器配置已完成，需连接摄像头与蜂鸣器做端到端复测 |
+
 状态标记：⬜ 未执行 / ✅ 通过 / ❌ 不通过
 
-**验收环境（2026-12-18 基础项 / 2026-12-19 进阶项与手机联调）**：ESP32-S3-N16R8（板载 WS2812 RGB 灯，GPIO48，走原生 USB 口 → COM4）；Python 3.11.9 / opencv 4.11.0.86 / mediapipe 0.10.21 / pyserial 3.5 / vosk（离线中文模型 `vosk-model-small-cn-0.22`）；ESP32 板包 `esp32:esp32@2.0.17`。未接外接 LED，直接用板载 RGB 灯珠作指示灯。进阶功能：手势用 MediaPipe Hands（`model_complexity=0`），身份校验用 OpenCV YuNet + SFace（模型在 `models/face/`，不入库）。手机端已使用 iVCam 7.4.2 完成联调，当前 `main.py` 配置为摄像头 `[2]`（iVCam 手机画面）、麦克风 `[1]`（e2eSoft iVCam）、串口 `COM4`；改用笔记本内置设备时用 `--camera 0 --mic 3`（安装 iVCam 后麦克风阵列索引漂移为 3，索引以 `device_probe.py` 现场结果为准）。运行截图见 [docs/screenshots/demo_preview.png](docs/screenshots/demo_preview.png)。
+**验收环境（2026-12-18 基础项 / 2026-12-19 进阶项与手机联调 / 2026-12-22 蜂鸣器扩展）**：ESP32-S3-N16R8（板载 WS2812 RGB 灯，GPIO48，走原生 USB 口 → COM4）；Python 3.11.9 / opencv 4.11.0.86 / mediapipe 0.10.21 / pyserial 3.5 / vosk（离线中文模型 `vosk-model-small-cn-0.22`）；ESP32 板包 `esp32:esp32@2.0.17`。未接外接 LED，直接用板载 RGB 灯珠作指示灯。进阶功能：手势用 MediaPipe Hands（`model_complexity=0`），身份校验用 OpenCV YuNet + SFace（模型在 `models/face/`，不入库）。手机端已使用 iVCam 7.4.2 完成联调，当前 `main.py` 配置为摄像头 `[2]`（iVCam 手机画面）、麦克风 `[1]`（e2eSoft iVCam）、串口 `COM4`；改用笔记本内置设备时用 `--camera 0 --mic 3`（安装 iVCam 后麦克风阵列索引漂移为 3，索引以 `device_probe.py` 现场结果为准）。运行截图见 [docs/screenshots/demo_preview.png](docs/screenshots/demo_preview.png)。蜂鸣器扩展：有源蜂鸣器模块接 `VCC→3V3`、`GND→GND`、`I/O→GPIO4`（低电平触发），含 `BEEP/ALARM/MUTE` 的新固件已编译并烧录，串口协议与状态回执已实测通过。
 
 ## 文档
 

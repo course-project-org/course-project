@@ -65,6 +65,16 @@ GESTURE_ACTIONS = {               # 手势 -> 串口指令
     "pinch": "LED_ON",            # 拇指食指捏合（OK 手势）开灯
     "fist": "LED_OFF",            # 握拳关灯
 }
+GESTURE_EXTRA_COMMANDS = {        # 手势触发时附带的串口指令（仍受白名单校验）
+    "fist": ("MUTE",),            # 握拳关灯并静音蜂鸣器
+}
+
+# ---- 蜂鸣器（ESP32 有源蜂鸣器，指令 BEEP / ALARM / MUTE）----
+BUZZER_ENABLED = True             # 是否接入蜂鸣器（False 时自动事件和退出保护不发蜂鸣器指令）
+BEEP_ON_AUTH = True               # 白名单成员认证通过 -> BEEP（短响 1 声）
+BEEP_ON_LOCK = True               # 白名单成员离开/超时锁定 -> BEEP:2（短响 2 声）
+ALARM_ON_STRANGER = True          # 检测到陌生人（未通过白名单）-> ALARM（持续报警）
+STRANGER_ALARM_DELAY = 1.0        # 陌生人持续出现多久才报警（秒），防侧脸/晃动误报
 
 # ---- 人脸身份校验（OpenCV YuNet + SFace）----
 FACE_AUTH_ENABLED = True          # 是否启用身份校验（开启后语音/手势指令只对白名单成员生效）
@@ -102,6 +112,14 @@ VOICE_COMMANDS = {
     "blink": "BLINK",
     "状态": "STATUS",
     "status": "STATUS",
+    "报警": "ALARM",
+    "警报": "ALARM",
+    "拉响警报": "ALARM",
+    "静音": "MUTE",
+    "停止报警": "MUTE",
+    "关闭报警": "MUTE",
+    "取消报警": "MUTE",
+    "报警停止": "MUTE",
 }
 VOICE_UNMATCHED_COMMAND: str | None = None   # 识别到但没匹配关键词时发的指令，None = 忽略
 
@@ -340,6 +358,10 @@ def main(argv=None) -> int:
         print(f"  身份校验: 开启（白名单 {len(member_names)} 人：{', '.join(member_names)}；"
               f"仅白名单成员可控制，阈值 {FACE_AUTH_THRESHOLD:.2f}，"
               f"识别后 {FACE_AUTH_TIMEOUT:.1f}s 内有效）")
+    if BUZZER_ENABLED:
+        print(f"  蜂鸣器  : 开启（认证通过->BEEP，陌生人->ALARM，锁定->BEEP:2，握拳->MUTE，退出->MUTE）")
+    else:
+        print("  蜂鸣器  : 关闭")
     print("  按 q 或 Esc 退出（不显示窗口时按 Ctrl+C）")
     print("=" * 62 + "\n")
 
@@ -347,6 +369,8 @@ def main(argv=None) -> int:
     last_face_seen = 0.0
     last_owner_seen = 0.0
     owner_was_verified = False
+    stranger_alarm_active = False
+    stranger_since = 0.0
     last_action = ""
     auth_faces = []
     auth_tick = 0
@@ -405,8 +429,14 @@ def main(argv=None) -> int:
                         print(f"[认证] 成员 {owner_face.member} 已通过人脸校验（相似度 {best:.2f}）")
                     else:
                         print(f"[认证] 机主已通过人脸校验（相似度 {best:.2f}）")
+                    if BEEP_ON_AUTH and BUZZER_ENABLED:
+                        link.send("BEEP")
+                        last_action = "auth ok -> BEEP"
                 elif not owner_verified and owner_was_verified:
                     print("[认证] 白名单成员离开或超时，控制已锁定")
+                    if BEEP_ON_LOCK and BUZZER_ENABLED:
+                        link.send("BEEP:2")
+                        last_action = "locked -> BEEP:2"
                 owner_was_verified = owner_verified
                 if owner_verified:
                     auth_status = "OWNER"
@@ -418,6 +448,19 @@ def main(argv=None) -> int:
                 owner_verified = True
                 auth_status = "OFF"
 
+            # ---- 蜂鸣器：陌生人报警（持续出现达到延时才触发，同一段画面只报一次）----
+            if auth_status in ("OWNER", "NONE", "OFF"):
+                stranger_alarm_active = False
+                stranger_since = 0.0
+            elif auth_status == "UNKNOWN" and ALARM_ON_STRANGER and BUZZER_ENABLED:
+                if stranger_since == 0.0:
+                    stranger_since = now
+                if not stranger_alarm_active and (now - stranger_since) >= STRANGER_ALARM_DELAY:
+                    print("[事件] 检测到陌生人（未通过白名单）-> ALARM")
+                    link.send("ALARM")
+                    last_action = "stranger -> ALARM"
+                    stranger_alarm_active = True
+
             # ---- 手势：捏合开灯 / 握拳关灯（同样受身份校验限制）----
             gesture_result = None
             gesture_name = "OFF"
@@ -428,9 +471,14 @@ def main(argv=None) -> int:
                     g_command = GESTURE_ACTIONS.get(gesture_result.name)
                     if g_command:
                         if owner_verified:
-                            print(f"[事件] 手势 {gesture_result.name} -> {g_command}")
+                            extra_cmds = (GESTURE_EXTRA_COMMANDS.get(gesture_result.name, ())
+                                          if BUZZER_ENABLED else ())
+                            cmd_desc = "+".join((g_command, *extra_cmds))
+                            print(f"[事件] 手势 {gesture_result.name} -> {cmd_desc}")
                             link.send(g_command)
-                            last_action = f"gesture {gesture_result.name} -> {g_command}"
+                            for extra_cmd in extra_cmds:
+                                link.send(extra_cmd)
+                            last_action = f"gesture {gesture_result.name} -> {cmd_desc}"
                         else:
                             print(f"[拒绝] 未识别到白名单成员，忽略手势 {gesture_result.name} -> {g_command}")
                             last_action = f"DENIED gesture {gesture_result.name}"
@@ -483,6 +531,8 @@ def main(argv=None) -> int:
         try:
             voice.stop()
             link.send("LED_OFF")   # 退出时复位指示灯
+            if BUZZER_ENABLED:
+                link.send("MUTE")  # 退出时停止蜂鸣器
             time.sleep(0.1)
             link.close()
         except Exception:
