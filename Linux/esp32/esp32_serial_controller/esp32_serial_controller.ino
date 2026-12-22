@@ -42,7 +42,7 @@ static const uint8_t RGB_ON_B = 0;
 // 有源蜂鸣器（接信号脚；三极管驱动模块按实际选择有效电平）
 static const bool BUZZER_ENABLED = true;       // 没接蜂鸣器可改成 false（仍回执，只是不动引脚）
 static const uint8_t BUZZER_PIN = 4;           // 避开 GPIO48(板载RGB)、GPIO19/20(原生USB)、GPIO2(LED)
-static const bool BUZZER_ACTIVE_LOW = true;    // HW-508 等低电平触发模块为 true；高电平触发模块改 false
+static const bool BUZZER_ACTIVE_LOW = false;   // HW-508 V0.2.0 实测高电平触发为 false；低电平触发模块改 true
 static const uint16_t BEEP_ON_MS = 80;         // 短响：响 / 间隔 各持续时长
 static const uint16_t BEEP_OFF_MS = 80;
 static const uint16_t ALARM_ON_MS = 250;       // 报警：响 / 停交替时长

@@ -128,7 +128,7 @@ python device_probe.py --snapshot
 3. 打开串口监视器，波特率 **115200**，看到 `ESP32 serial controller ready` 即正常。
 
 固件同时驱动外接 LED（GPIO2 输出）和板载 WS2812 RGB 灯珠（ESP32-S3-N16R8 为 GPIO48，用 core 自带的 `neopixelWrite()`，`LED_ON` 时亮绿光），无需外接 LED 与电阻即可演示。
-外接有源蜂鸣器模块接 GPIO4（`VCC→3V3`、`GND→GND`、`I/O→GPIO4`，默认按 HW-508 等低电平触发模块配置），无需外接 LED 也能听到提示音。
+外接有源蜂鸣器模块接 GPIO4（实物 HW-508 V0.2.0 为高电平触发：`-`→GND、`+`→3V3、`S`→GPIO4），无需外接 LED 也能听到提示音。
 引脚、配色或触发电平不同时改固件顶部常量：
 
 ```cpp
@@ -137,10 +137,10 @@ static const bool LED_ACTIVE_LOW = false;   // 低电平点亮改为 true
 static const bool RGB_LED_ENABLED = true;   // 板载 WS2812 开关
 static const uint8_t RGB_LED_PIN = 48;      // 板载 RGB 引脚（S3 常见 48/38）
 static const uint8_t RGB_ON_R = 0, RGB_ON_G = 64, RGB_ON_B = 0;  // 点亮颜色（绿）
-// 有源蜂鸣器（接 GPIO4；高电平触发模块把 BUZZER_ACTIVE_LOW 改 false）
+// 有源蜂鸣器（接 GPIO4；当前实物 HW-508 V0.2.0 为高电平触发）
 static const bool BUZZER_ENABLED = true;        // 没接蜂鸣器可改 false（仍回执，只是不动引脚）
 static const uint8_t BUZZER_PIN = 4;            // 蜂鸣器信号脚
-static const bool BUZZER_ACTIVE_LOW = true;     // HW-508 等低电平触发模块为 true
+static const bool BUZZER_ACTIVE_LOW = false;    // 高电平触发为 false；低电平触发模块改 true
 static const uint16_t BEEP_ON_MS = 80;          // 短响：响 / 间隔各 80ms
 static const uint16_t BEEP_OFF_MS = 80;
 static const uint16_t ALARM_ON_MS = 250;        // 报警：响 / 停各 250ms
@@ -210,7 +210,7 @@ python main.py --no-face-auth       # 关闭人脸身份校验（语音/手势�
 
 ### 6.5 蜂鸣器联动（进阶）
 
-**硬件接线**：有源蜂鸣器模块 `VCC→3V3`、`GND→GND`、`I/O→GPIO4`（HW-508 等低电平触发；若模块是高电平触发，把固件 `BUZZER_ACTIVE_LOW` 改成 `false`）。
+**硬件接线**：有源蜂鸣器模块 `-`→GND、`+`→3V3、`S`→GPIO4（实物 HW-508 V0.2.0 为高电平触发，固件 `BUZZER_ACTIVE_LOW = false`；低电平触发模块改为 `true`）。
 
 | 触发事件 | 串口指令 | ESP32 动作 |
 | --- | --- | --- |
@@ -226,6 +226,8 @@ python main.py --no-face-auth       # 关闭人脸身份校验（语音/手势�
 - 认证通过的 `BEEP` 会抢占正在进行的 `ALARM`（机主回来时报警自动停止并短响一声）；
 - 蜂鸣器指令只操作蜂鸣器，不改变 LED 状态；
 - 没接蜂鸣器时把电脑端 `BUZZER_ENABLED = False` 即可不发蜂鸣器指令；只改固件 `BUZZER_ENABLED = false` 则仍回执但不动引脚。
+
+**实测结果（2026-12-22，手机 iVCam + 实物蜂鸣器）**：机主认证通过短响 1 声；离开画面 4 秒锁定短响 2 声；陌生人持续约 1 秒触发 `ALARM` 并持续发声，机主回到画面认证 `BEEP` 抢占后停止；说“停止报警” → `MUTE` 立即停止，握拳 → `LED_OFF`+`MUTE`，退出程序补发 `LED_OFF`+`MUTE`，`STATE` 中 `BEEP=0`、`LED=0`。注意 Vosk 小模型对短词“静音”现场偶发误识别，推荐使用“停止报警”；语音/手势静音需机主处于认证状态。
 
 ### 6.6 手势控制与人脸身份校验（进阶）
 
@@ -342,8 +344,9 @@ python main.py
 | `打开串口 COMx 失败: Access is denied` | Arduino 串口监视器/其他程序占着串口，先关掉 |
 | 串口打开但一直 `未收到 PONG` | 固件没烧录；波特率不是 115200；选到了别的串口设备（蓝牙/虚拟串口） |
 | ESP32 收到指令无动作 | 外接 LED 不在 GPIO2 / 低电平点亮，改固件 `LED_PIN` / `LED_ACTIVE_LOW`；板载 WS2812 灯不亮则改 `RGB_LED_PIN` 或确认 `RGB_LED_ENABLED` |
-| 蜂鸣器完全不响 | 确认接线 `VCC→3V3`、`GND→GND`、`I/O→GPIO4`；低电平触发模块保持 `BUZZER_ACTIVE_LOW = true`（高电平触发改 `false`）；确认固件和 `main.py` 的 `BUZZER_ENABLED` 都为开启；串口发 `BEEP` 应回 `ACK:BEEP` 且 `STATE` 中 `BEEP=1` |
-| 陌生人画面一直报警 | 机主握拳或说“静音”发 `MUTE`，程序退出也会自动静音；不想自动报警可把 `ALARM_ON_STRANGER` 改为 `False` 或调大 `STRANGER_ALARM_DELAY` |
+| 蜂鸣器完全不响 | 确认接线按模块丝印 `-`→GND、`+`→3V3、`S`→GPIO4；本机 HW-508 V0.2.0 为高电平触发，保持 `BUZZER_ACTIVE_LOW = false`（低电平触发模块改为 `true`）；确认固件和 `main.py` 的 `BUZZER_ENABLED` 都为开启；串口发 `BEEP` 应回 `ACK:BEEP` 且 `STATE` 中 `BEEP=1` |
+| 蜂鸣器一上电或空闲时一直响 | 触发极性接反：当前固件按高电平触发，若模块为低电平触发，空闲输出高电平会持续响，把 `BUZZER_ACTIVE_LOW` 改为 `true` 重新编译烧录 |
+| 陌生人画面一直报警 | 机主回到画面通过认证会下发 `BEEP` 抢占取消报警，也可握拳或说“停止报警”（“静音”在 Vosk 小模型下可能误识别）发 `MUTE`，程序退出也会自动静音；不想自动报警可把 `ALARM_ON_STRANGER` 改为 `False` 或调大 `STRANGER_ALARM_DELAY` |
 | 帧率低 | 调小 `FACE_DETECT_WIDTH`（如 240）；关掉预览窗口 `--no-window`；摄像头分辨率不要 4K；增大 `FACE_AUTH_INTERVAL`（如 5）或 `--no-gesture` |
 | 手势不触发 | 手要完整入镜、离镜头约 40–60cm、手心朝镜头；捏合时拇指食指指尖要相碰且其余三指伸直；保持 2 秒（连续 3 帧稳定才触发）；确认 `GESTURE_ENABLED=True` 且未加 `--no-gesture` |
 | 一直提示 `未找到白名单人脸数据` | 还没录入任何人，先在 `pc_app` 目录运行 `python enroll_face.py --auto 3`（默认机主）或加 `--name 姓名`（组员）生成 `models\face\owner*.npy` |
