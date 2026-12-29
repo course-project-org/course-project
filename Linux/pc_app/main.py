@@ -19,6 +19,8 @@ import argparse
 import queue
 import sys
 import time
+from datetime import datetime
+from pathlib import Path
 
 import cv2
 
@@ -73,8 +75,10 @@ GESTURE_EXTRA_COMMANDS = {        # 手势触发时附带的串口指令（仍�
 BUZZER_ENABLED = True             # 是否接入蜂鸣器（False 时自动事件和退出保护不发蜂鸣器指令）
 BEEP_ON_AUTH = True               # 白名单成员认证通过 -> BEEP（短响 1 声）
 BEEP_ON_LOCK = True               # 白名单成员离开/超时锁定 -> BEEP:2（短响 2 声）
-ALARM_ON_STRANGER = True          # 检测到陌生人（未通过白名单）-> ALARM（持续报警）
+ALARM_ON_STRANGER = True          # 检测到陌生人（未通过白名单）-> ALARM（持续报警 + 红灯闪烁）
 STRANGER_ALARM_DELAY = 1.0        # 陌生人持续出现多久才报警（秒），防侧脸/晃动误报
+STRANGER_SNAPSHOT_ENABLED = True  # 陌生人报警时自动保存截图
+STRANGER_SNAPSHOT_DIR = Path(__file__).resolve().parents[2] / "docs" / "screenshots"
 
 # ---- 人脸身份校验（OpenCV YuNet + SFace）----
 FACE_AUTH_ENABLED = True          # 是否启用身份校验（开启后语音/手势指令只对白名单成员生效）
@@ -230,6 +234,21 @@ def draw_overlay(
                     0.55, (255, 255, 255), 1, cv2.LINE_AA)
 
 
+def save_stranger_snapshot(frame) -> str | None:
+    """保存陌生人报警截图到 docs/screenshots/。"""
+    try:
+        STRANGER_SNAPSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        filename = f"stranger_alarm_{datetime.now():%Y%m%d_%H%M%S}.jpg"
+        path = STRANGER_SNAPSHOT_DIR / filename
+        if cv2.imwrite(str(path), frame):
+            print(f"[截图] 陌生人报警截图已保存: {path}")
+            return str(path)
+        print(f"[!] 陌生人报警截图保存失败: {path}")
+    except Exception as exc:
+        print(f"[!] 陌生人报警截图失败: {exc}")
+    return None
+
+
 def parse_args(argv=None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="手机虚拟摄像头人脸检测 + 虚拟麦克风语音指令 -> 串口驱动 ESP32"
@@ -362,6 +381,8 @@ def main(argv=None) -> int:
         print(f"  蜂鸣器  : 开启（认证通过->BEEP，陌生人->ALARM，锁定->BEEP:2，握拳->MUTE，退出->MUTE）")
     else:
         print("  蜂鸣器  : 关闭")
+    if STRANGER_SNAPSHOT_ENABLED:
+        print(f"  报警截图: 开启（陌生人报警时保存到 {STRANGER_SNAPSHOT_DIR}）")
     print("  按 q 或 Esc 退出（不显示窗口时按 Ctrl+C）")
     print("=" * 62 + "\n")
 
@@ -371,6 +392,7 @@ def main(argv=None) -> int:
     owner_was_verified = False
     stranger_alarm_active = False
     stranger_since = 0.0
+    stranger_snapshot_pending = False
     last_action = ""
     auth_faces = []
     auth_tick = 0
@@ -460,6 +482,8 @@ def main(argv=None) -> int:
                     link.send("ALARM")
                     last_action = "stranger -> ALARM"
                     stranger_alarm_active = True
+                    if STRANGER_SNAPSHOT_ENABLED:
+                        stranger_snapshot_pending = True
 
             # ---- 手势：捏合开灯 / 握拳关灯（同样受身份校验限制）----
             gesture_result = None
@@ -513,6 +537,14 @@ def main(argv=None) -> int:
             previous_tick = current_tick
             if elapsed > 0:
                 fps = 0.9 * fps + 0.1 * (1.0 / elapsed) if fps else 1.0 / elapsed
+
+            if stranger_snapshot_pending:
+                snapshot = frame.copy()
+                draw_overlay(snapshot, boxes, fps, face_present, link, last_action,
+                             detector.describe, gesture_name=gesture_name,
+                             auth_faces=auth_faces, auth_status=auth_status)
+                save_stranger_snapshot(snapshot)
+                stranger_snapshot_pending = False
 
             if show_window:
                 if gesture_engine is not None and gesture_result is not None:

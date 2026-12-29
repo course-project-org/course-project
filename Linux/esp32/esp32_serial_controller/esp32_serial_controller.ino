@@ -10,8 +10,8 @@
  *   LED_OFF             熄灭 LED
  *   BLINK [n]           闪烁 n 次（默认 3 次，1~20）
  *   BEEP [n]            蜂鸣器短响 n 声（默认 1 次，1~20）
- *   ALARM               蜂鸣器间歇报警（持续，直到 MUTE / BEEP 或断电）
- *   MUTE                停止蜂鸣器（取消报警和剩余短响）
+ *   ALARM               蜂鸣器间歇报警 + 板载 RGB 红灯同步闪烁（持续，直到 MUTE / BEEP 或断电）
+ *   MUTE                停止蜂鸣器与红灯闪烁（取消报警和剩余短响，恢复 LED 原状态）
  *   FACE                电脑端检测到人脸：闪 1 下示意（结束后恢复原常亮状态）
  *   FACE_LOST           电脑端人脸消失：仅回执，不改变 LED
  *   STATUS              回报当前状态
@@ -23,8 +23,9 @@
  *   STATE:LED=0|1,BLINK=<剩余次数>,BEEP=0|1,UPTIME=<秒>
  *   PONG
  * ---------------------------------------------------------------------------
- * 闪烁和蜂鸣器都用状态机实现，loop() 里不做 delay，保证接收串口不卡顿。
- * BEEP/ALARM/MUTE 仅操作蜂鸣器，不改动 LED 状态。
+ * 闪烁、蜂鸣器和报警红灯都用状态机实现，loop() 里不做 delay，保证接收串口不卡顿。
+ * BEEP/ALARM/MUTE 不改变 LED 常亮逻辑状态；ALARM 期间板载 RGB 与蜂鸣器同步红灯闪烁，
+ * MUTE 或新 BEEP 结束后恢复到原 LED 状态。
  */
 
 #include <Arduino.h>
@@ -39,6 +40,9 @@ static const uint8_t RGB_LED_PIN = 48;         // ESP32-S3 DevKit 板载 RGB 灯
 static const uint8_t RGB_ON_R = 0;             // 点亮颜色（0~255）：绿色
 static const uint8_t RGB_ON_G = 64;
 static const uint8_t RGB_ON_B = 0;
+static const uint8_t RGB_ALARM_R = 255;        // 报警颜色（0~255）：红色，与蜂鸣器同步闪烁
+static const uint8_t RGB_ALARM_G = 0;
+static const uint8_t RGB_ALARM_B = 0;
 // 有源蜂鸣器（接信号脚；三极管驱动模块按实际选择有效电平）
 static const bool BUZZER_ENABLED = true;       // 没接蜂鸣器可改成 false（仍回执，只是不动引脚）
 static const uint8_t BUZZER_PIN = 4;           // 避开 GPIO48(板载RGB)、GPIO19/20(原生USB)、GPIO2(LED)
@@ -69,17 +73,31 @@ uint8_t beepLeft = 0;           // 短响剩余次数
 bool beepLit = false;           // 短响当前是否处于“响”的半周期
 uint32_t buzzerStamp = 0;       // 蜂鸣器上一个半周期的起始时间
 
-void ledWrite(bool on) {
-  ledPinLevel = on;
-  digitalWrite(LED_PIN, LED_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
-  if (RGB_LED_ENABLED) {
-    // 板载 WS2812：亮=绿色，灭=全黑（neopixelWrite 由 ESP32 内核提供）
-    if (on) {
-      neopixelWrite(RGB_LED_PIN, RGB_ON_R, RGB_ON_G, RGB_ON_B);
+void updateRgb() {
+  if (!RGB_LED_ENABLED) {
+    return;
+  }
+  // 报警期间红灯优先，与蜂鸣器 alarmLit 同步闪烁
+  if (alarmActive) {
+    if (alarmLit) {
+      neopixelWrite(RGB_LED_PIN, RGB_ALARM_R, RGB_ALARM_G, RGB_ALARM_B);
     } else {
       neopixelWrite(RGB_LED_PIN, 0, 0, 0);
     }
+    return;
   }
+  // 常态：亮=绿色，灭=全黑（neopixelWrite 由 ESP32 内核提供）
+  if (ledPinLevel) {
+    neopixelWrite(RGB_LED_PIN, RGB_ON_R, RGB_ON_G, RGB_ON_B);
+  } else {
+    neopixelWrite(RGB_LED_PIN, 0, 0, 0);
+  }
+}
+
+void ledWrite(bool on) {
+  ledPinLevel = on;
+  digitalWrite(LED_PIN, LED_ACTIVE_LOW ? (on ? LOW : HIGH) : (on ? HIGH : LOW));
+  updateRgb();
 }
 
 bool buzzerActive() {
@@ -177,6 +195,7 @@ void muteBuzzer() {
   beepLeft = 0;
   beepLit = false;
   buzzerWrite(false);
+  updateRgb();
 }
 
 // 短响 n 声；进入短响会抢占报警（例如认证通过时压掉陌生人报警）
@@ -187,21 +206,24 @@ void startBeep(uint8_t times) {
     beepLeft = 0;
     beepLit = false;
     buzzerWrite(false);
+    updateRgb();
     return;
   }
   beepLeft = times;
   beepLit = true;
   buzzerWrite(true);
+  updateRgb();
   buzzerStamp = millis();
 }
 
-// 持续间歇报警；抢占短响
+// 持续间歇报警；抢占短响，并让板载 RGB 红灯与蜂鸣器同步闪烁
 void startAlarm() {
   beepLeft = 0;
   beepLit = false;
   alarmActive = true;
   alarmLit = true;
   buzzerWrite(true);
+  updateRgb();
   buzzerStamp = millis();
 }
 
@@ -212,12 +234,14 @@ void serviceBuzzer() {
       if (now - buzzerStamp >= ALARM_ON_MS) {
         alarmLit = false;
         buzzerWrite(false);
+        updateRgb();
         buzzerStamp = now;
       }
     } else {
       if (now - buzzerStamp >= ALARM_OFF_MS) {
         alarmLit = true;
         buzzerWrite(true);
+        updateRgb();
         buzzerStamp = now;
       }
     }

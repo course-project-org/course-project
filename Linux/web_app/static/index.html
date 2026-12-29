@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ESP32 智能安防控制台</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="bg-glow bg-glow-a"></div>
+  <div class="bg-glow bg-glow-b"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Zm0 4.2 4 1.5V11c0 3.4-1.8 6.3-4 7.6-2.2-1.3-4-4.2-4-7.6V7.7l4-1.5Z"/></svg>
+      </div>
+      <div>
+        <h1>ESP32 智能安防控制台</h1>
+        <p class="subtitle">人脸白名单 · 陌生人报警 · 蜂鸣器 · 语音与手势联动</p>
+      </div>
+    </div>
+    <div class="status-pills">
+      <span class="pill" id="pillSerial">串口连接中…</span>
+      <span class="pill" id="pillCamera">摄像头初始化…</span>
+      <span class="pill" id="pillVoice">语音初始化…</span>
+      <span class="pill" id="pillAuth">身份等待中</span>
+      <span class="clock" id="serverClock">--:--:--</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card live-card">
+      <div class="card-head">
+        <div>
+          <h2>实时监控</h2>
+          <p class="card-desc">手机 iVCam 虚拟摄像头 · 自动识别人脸/手势/语音</p>
+        </div>
+        <div class="live-meta">
+          <span class="chip" id="liveFps">FPS --</span>
+          <span class="chip chip-ok" id="liveAuth">AUTH INIT</span>
+        </div>
+      </div>
+      <div class="stream-wrap">
+        <img id="streamImg" src="/api/stream" alt="实时监控画面">
+        <div class="stream-fallback" id="streamError">
+          <strong>等待摄像头画面…</strong>
+          <span>请确认手机 iVCam 已连接并被占用，或检查摄像头索引</span>
+        </div>
+        <div class="stream-bottom">
+          <span>成员：<b id="liveOwner">--</b></span>
+          <span>手势：<b id="liveGesture">--</b></span>
+          <span>当前动作：<b id="liveAction">--</b></span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card state-card">
+      <div class="card-head">
+        <h2>ESP32 实时状态</h2>
+        <button class="btn btn-ghost btn-sm" id="btnReconnect">重连串口</button>
+      </div>
+      <div class="state-grid">
+        <div class="state-item" id="stateLED">
+          <span class="state-label">LED 灯光</span>
+          <strong class="state-value">--</strong>
+          <span class="state-tip">GPIO2 / WS2812</span>
+        </div>
+        <div class="state-item" id="stateBLINK">
+          <span class="state-label">闪烁模式</span>
+          <strong class="state-value">--</strong>
+          <span class="state-tip">BLINK</span>
+        </div>
+        <div class="state-item" id="stateBEEP">
+          <span class="state-label">蜂鸣器</span>
+          <strong class="state-value">--</strong>
+          <span class="state-tip">BEEP / ALARM</span>
+        </div>
+        <div class="state-item" id="stateUPTIME">
+          <span class="state-label">运行时间</span>
+          <strong class="state-value">--</strong>
+          <span class="state-tip">UPTIME</span>
+        </div>
+      </div>
+      <div class="state-lines">
+        <div><span>最近回执</span><b id="lastReply">--</b></div>
+        <div><span>串口地址</span><b id="serialPort">--</b></div>
+        <div><span>识别到的人脸</span><b id="faceListText">--</b></div>
+      </div>
+    </section>
+
+    <section class="card control-card">
+      <div class="card-head">
+        <div>
+          <h2>设备控制</h2>
+          <p class="card-desc">直接向 ESP32 发送串口指令</p>
+        </div>
+      </div>
+      <div class="control-groups">
+        <div class="control-group">
+          <h3>灯光</h3>
+          <div class="btn-row">
+            <button class="btn btn-green" data-command="LED_ON">开灯</button>
+            <button class="btn btn-dark" data-command="LED_OFF">关灯</button>
+            <button class="btn btn-amber" data-command="BLINK">闪烁</button>
+          </div>
+        </div>
+        <div class="control-group">
+          <h3>蜂鸣器</h3>
+          <div class="btn-row">
+            <button class="btn btn-cyan" data-command="BEEP">短响 1 声</button>
+            <button class="btn btn-cyan" data-command="BEEP:2">短响 2 声</button>
+            <button class="btn btn-red" data-command="ALARM">报警</button>
+            <button class="btn btn-dark" data-command="MUTE">静音</button>
+          </div>
+        </div>
+        <div class="control-group">
+          <h3>系统</h3>
+          <div class="btn-row">
+            <button class="btn btn-ghost" data-command="STATUS">查询状态</button>
+            <button class="btn btn-ghost" data-command="PING">PING 测试</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card voice-card">
+      <div class="card-head">
+        <div>
+          <h2>语音与手势测试</h2>
+          <p class="card-desc">输入文本模拟离线语音识别结果，或点击模拟手势</p>
+        </div>
+      </div>
+      <div class="voice-row">
+        <input id="voiceInput" type="text" placeholder="输入语音文本，例如：开灯 / 停止报警" autocomplete="off">
+        <button class="btn btn-accent" id="btnVoiceSend">发送语音指令</button>
+      </div>
+      <div class="quick-chips" id="voiceChips"></div>
+      <div class="voice-result" id="voiceResult">等待输入…</div>
+      <div class="gesture-row">
+        <button class="btn btn-green" data-gesture="pinch">模拟捏合 → LED_ON</button>
+        <button class="btn btn-red" data-gesture="fist">模拟握拳 → LED_OFF + MUTE</button>
+      </div>
+      <div class="mapping-list" id="voiceMapping"></div>
+    </section>
+
+    <section class="card face-card">
+      <div class="card-head">
+        <div>
+          <h2>已录入人脸信息</h2>
+          <p class="card-desc">白名单模板来自 models/face/*.npy · 仅白名单成员可控制设备</p>
+        </div>
+        <div class="face-summary">
+          <span class="chip" id="memberCount">0 人</span>
+          <span class="chip" id="sampleCount">0 张样本</span>
+          <span class="chip" id="thresholdText">阈值 --</span>
+        </div>
+      </div>
+      <div class="member-grid" id="memberGrid"></div>
+    </section>
+
+    <section class="card shot-card">
+      <div class="card-head">
+        <div>
+          <h2>陌生人入侵截图</h2>
+          <p class="card-desc">未录入人脸持续出现触发 ALARM 时自动保存，点击查看大图</p>
+        </div>
+        <div class="shot-actions">
+          <span class="chip" id="shotCount">0 张</span>
+          <button class="btn btn-ghost btn-sm" id="refreshShots">刷新</button>
+        </div>
+      </div>
+      <div class="shot-grid" id="shotGrid"></div>
+    </section>
+
+    <section class="card log-card">
+      <div class="card-head">
+        <h2>实时日志</h2>
+        <button class="btn btn-ghost btn-sm" id="btnClearLog">清空显示</button>
+      </div>
+      <div class="log-box" id="logBox"></div>
+    </section>
+  </main>
+
+  <div class="lightbox" id="lightbox" hidden>
+    <button class="lightbox-close" id="lightboxClose" aria-label="关闭">×</button>
+    <img id="lightboxImg" src="" alt="陌生人报警截图">
+    <div class="lightbox-caption" id="lightboxCaption"></div>
+  </div>
+
+  <div class="toast" id="toast" hidden></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
